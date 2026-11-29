@@ -1,4 +1,6 @@
 // Application bootstrap.
+import { hasNativeAppBridge } from './tauri-bridge.js';
+import { installServerHostIdentity } from './scripts/util/host-identity.js';
 
 // Host detection, before any dynamic import.
 //
@@ -6,18 +8,15 @@
 // not, and serves the same bundle over plain HTTP instead. Deciding here keeps
 // later modules from racing against bridge injection.
 //
-// `__TAURI_RUNNING__` stays true only under the real app: upstream SillyTavern
-// scripts use it to mean "native app capabilities are present" (native share,
-// OS dialogs, file pickers). Server mode gets its own flag so those branches
-// keep their meaning.
-const isNativeAppRuntime = typeof window.__TAURI_INTERNALS__ !== 'undefined'
-    || typeof window.__TAURI__?.core?.invoke === 'function';
+// The upstream SillyTavern runtime marker is set only under the real app: those
+// scripts read it as "native app capabilities are present" (native share, OS
+// dialogs, file pickers). Server mode gets its own flag so those branches keep
+// their meaning.
+const isNativeAppRuntime = hasNativeAppBridge();
 
-window.__TAURI_RUNNING__ = isNativeAppRuntime;
+if (isNativeAppRuntime) window.__TAURI_RUNNING__ = true;
 window.__TAURITAVERN_SERVER__ = !isNativeAppRuntime;
-if (!isNativeAppRuntime && !globalThis.__TAURITAVERN_HOST__) {
-    globalThis.__TAURITAVERN_HOST__ = Object.freeze({ platform: 'browser', kind: 'server' });
-}
+if (!isNativeAppRuntime) installServerHostIdentity();
 
 // In some WebKit builds, `location.href` may omit the trailing slash for origin-only
 // URLs (e.g. `tauri://localhost`). jQuery UI Tabs uses `anchor.href` vs

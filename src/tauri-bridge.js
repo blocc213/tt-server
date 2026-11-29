@@ -1,5 +1,7 @@
 // Core Tauri bridge for frontend modules.
 
+import { isServerHost } from './scripts/util/host-identity.js';
+
 function getTauri() {
     if (typeof window === 'undefined') {
         return null;
@@ -37,9 +39,15 @@ function withTauriArgumentAliases(args) {
 }
 
 export function isServerEnv() {
-    return globalThis.__TAURITAVERN_HOST__?.kind === 'server'
+    return isServerHost()
         || globalThis.__TAURITAVERN_SERVER__ === true
         || globalThis.window?.__TAURITAVERN_SERVER__ === true;
+}
+
+/** The native app injected its bridge; the server host serves the same bundle without one. */
+export function hasNativeAppBridge() {
+    return typeof globalThis.window?.__TAURI_INTERNALS__ !== 'undefined'
+        || typeof getTauri()?.core?.invoke === 'function';
 }
 
 export function isTauri() { return typeof getTauri()?.core?.invoke === 'function' && !isServerEnv(); }
@@ -54,7 +62,7 @@ const targetKey = target => target.kind === 'group' ? `group:${target.chatId}` :
 async function invokeHttp(command, args, options = {}) {
     clientId ??= Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     if (command === 'plugin:resources|close') command = 'close_resource';
-    if (['subscribe_agent_run_live_projection', 'register_agent_extension_tool', 'set_agent_extension_tool_enabled', 'resolve_agent_extension_tool_call'].includes(command)) {
+    if (['open_agent_run_live_projection', 'stream_agent_run_live_projection', 'register_agent_extension_tool', 'set_agent_extension_tool_enabled', 'resolve_agent_extension_tool_call'].includes(command)) {
         throw new Error('Agent live projection and browser extension tools are not available on server host; use a native host.');
     }
     if (command === 'begin_chat_commit') {
@@ -178,7 +186,7 @@ export function getBarcodeScanner() {
     return getTauri()?.barcodeScanner;
 }
 
-export const convertFileSrc = (path, protocol = 'asset') => {
+export const convertFileSrc = (path, protocol) => {
     const fn = getTauri()?.core?.convertFileSrc;
     if (typeof fn !== 'function') {
         throw new Error('Tauri convertFileSrc is unavailable');
@@ -198,6 +206,10 @@ export async function getTauriTavernSettings() {
     return invoke('get_tauritavern_settings');
 }
 
+export async function getGenerationNotificationState() {
+    return invoke('get_generation_notification_state');
+}
+
 export async function getChatBackupStorageStats() {
     return invoke('get_chat_backup_storage_stats');
 }
@@ -210,25 +222,31 @@ export async function updateTauriTavernSettings(dto) {
     return invokeWithHostNormalization('update_tauritavern_settings', { dto });
 }
 
+export async function exchangeOpenRouterCode(code, codeVerifier) {
+    return invokeWithHostNormalization('exchange_openrouter_code', {
+        dto: { code, code_verifier: codeVerifier },
+    });
+}
+
+export async function getOpenRouterProviders() {
+    return invokeWithHostNormalization('get_openrouter_providers');
+}
+
+export async function getOpenRouterModelProviders(model) {
+    return invokeWithHostNormalization('get_openrouter_model_providers', { dto: { model } });
+}
+
+export async function getNanoGptModelProviders(model) {
+    return invokeWithHostNormalization('get_nanogpt_model_providers', { dto: { model } });
+}
+
 export async function getRuntimePaths() {
     return invoke('get_runtime_paths');
 }
 
-export async function setDataRoot(dataRoot) {
-    if (typeof dataRoot !== 'string' || dataRoot.trim() === '') {
-        throw new Error('Invalid data root path');
-    }
-    return invokeWithHostNormalization('set_data_root', { data_root: dataRoot });
-}
-
-export async function openDialog(options = {}) {
-    if (!isPlainObject(options)) {
-        throw new Error('Invalid dialog options: expected an object');
-    }
-
-    Object.freeze(options);
-
-    return invokeWithHostNormalization('plugin:dialog|open', { options });
+/** Saves the folder the user picks as the next data root; `null` when they cancel. */
+export async function pickDataRoot() {
+    return invokeWithHostNormalization('pick_data_root');
 }
 
 export function writeClipboardText(text) {

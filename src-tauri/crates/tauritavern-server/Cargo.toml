@@ -1,6 +1,6 @@
 [package]
 name = "tauritavern-server"
-version = "2.4.0"
+version = "2.5.0"
 description = "TauriTavern served over HTTP for browser clients on a shared server"
 authors = ["TauriTavern Team"]
 edition = "2024"
@@ -36,10 +36,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "std"] }
 
 tt-domain = { path = "../tt-domain" }
+url = { workspace = true }
 tt-contracts = { path = "../tt-contracts" }
 tt-ports = { path = "../tt-ports" }
 tt-application = { path = "../tt-application" }
 tt-adapter-http = { path = "../tt-adapter-http" }
+tt-adapter-external-import = { path = "../tt-adapter-external-import" }
 tt-adapter-archive = { path = "../tt-adapter-archive" }
 tt-adapter-tokenization = { path = "../tt-adapter-tokenization" }
 tt-adapter-extension = { path = "../tt-adapter-extension" }

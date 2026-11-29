@@ -9,10 +9,11 @@ use tt_application::dto::dev_observability_dto::{
     LlmApiLogPreviewDto, LlmApiLogRawDto, LlmApiRawKindDto,
 };
 use tt_domain::errors::DomainError;
+use tt_ports::generation_stream::{GenerationCancelReceiver, GenerationStreamSender};
 use tt_ports::repositories::chat_completion_repository::{
-    CHAT_COMPLETION_PROVIDER_STATE_FIELD, ChatCompletionApiConfig, ChatCompletionCancelReceiver,
-    ChatCompletionRepository, ChatCompletionRepositoryGenerateResponse, ChatCompletionSource,
-    ChatCompletionStreamSender, ChatCompletionStreamDelta,
+    CHAT_COMPLETION_PROVIDER_STATE_FIELD, ChatCompletionApiConfig, ChatCompletionRepository,
+    ChatCompletionRepositoryGenerateResponse, ChatCompletionSource, ChatCompletionStreamDelta,
+    GenerationCall, WireRequest,
 };
 
 use crate::dev_logs::{LlmApiLogEntry, LlmApiLogStore};
@@ -59,13 +60,26 @@ impl<'a> Exchange<'a> {
     }
 
     /// `response` is the redacted body and its wire kind; `Err` carries the failure.
-    fn into_entry(self, response: Result<(String, LlmApiRawKindDto), &DomainError>) -> LlmApiLogEntry {
+    fn into_entry(
+        self,
+        response: Result<(String, LlmApiRawKindDto), &DomainError>,
+    ) -> LlmApiLogEntry {
         let request = pretty(self.payload, Some(self.config));
         let (ok, level, error_message, response_raw, response_raw_kind) = match response {
             Ok((body, kind)) => (true, "INFO", None, body, Some(kind)),
             Err(error) => {
-                let level = if matches!(error, DomainError::Cancelled(_)) { "WARN" } else { "ERROR" };
-                (false, level, Some(redacted_error(error, self.config)), String::new(), None)
+                let level = if matches!(error, DomainError::Cancelled(_)) {
+                    "WARN"
+                } else {
+                    "ERROR"
+                };
+                (
+                    false,
+                    level,
+                    Some(redacted_error(error, self.config)),
+                    String::new(),
+                    None,
+                )
             }
         };
         let preview = LlmApiLogPreviewDto {
@@ -74,17 +88,28 @@ impl<'a> Exchange<'a> {
             level: level.to_string(),
             ok,
             source: self.source.key().to_string(),
-            model: self.payload.get("model").and_then(Value::as_str).map(str::to_string),
+            model: self
+                .payload
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             endpoint: endpoint(self.config, self.endpoint_path),
             duration_ms: self.started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32,
             stream: self.stream,
-            response_readable: error_message.clone().unwrap_or_else(|| response_raw.clone()),
+            response_readable: error_message
+                .clone()
+                .unwrap_or_else(|| response_raw.clone()),
             error_message,
             request_readable: request.clone(),
             response_raw_kind,
         };
         LlmApiLogEntry {
-            raw: LlmApiLogRawDto { id: 0, request_raw: request, response_raw, response_raw_kind },
+            raw: LlmApiLogRawDto {
+                id: 0,
+                request_raw: request,
+                response_raw,
+                response_raw_kind,
+            },
             preview,
         }
     }
@@ -161,15 +186,22 @@ fn endpoint(config: &ChatCompletionApiConfig, endpoint_path: &str) -> String {
         }
         None => "[invalid endpoint]".into(),
     };
-    let url = format!("{}{}", base.trim_end_matches('/'),
-        endpoint_path.split(['?', '#']).next().unwrap_or_default());
+    let url = format!(
+        "{}{}",
+        base.trim_end_matches('/'),
+        endpoint_path.split(['?', '#']).next().unwrap_or_default()
+    );
     let mut url = Value::String(url);
     redact(&mut url, Some(config));
     url.as_str().unwrap_or_default().to_string()
 }
 
 fn redacted_error(error: &DomainError, config: &ChatCompletionApiConfig) -> String {
-    let mut error = Value::String(error.to_string().replace(&config.base_url, "[provider endpoint]"));
+    let mut error = Value::String(
+        error
+            .to_string()
+            .replace(&config.base_url, "[provider endpoint]"),
+    );
     redact(&mut error, Some(config));
     error.as_str().unwrap_or_default().to_string()
 }
@@ -258,8 +290,8 @@ impl ChatCompletionRepository for ConsoleChatCompletionRepository {
         config: &ChatCompletionApiConfig,
         endpoint_path: &str,
         payload: &Value,
-        sender: ChatCompletionStreamSender,
-        cancel: ChatCompletionCancelReceiver,
+        sender: GenerationStreamSender,
+        cancel: GenerationCancelReceiver,
     ) -> Result<(), DomainError> {
         let exchange = Exchange::start(source, config, endpoint_path, payload, true);
         log_request(source, config, endpoint_path, payload);
@@ -285,7 +317,10 @@ impl ChatCompletionRepository for ConsoleChatCompletionRepository {
             Ok(()) => {
                 let mut sse = Value::String(sse);
                 redact(&mut sse, Some(config));
-                Ok((sse.as_str().unwrap_or_default().to_string(), LlmApiRawKindDto::Sse))
+                Ok((
+                    sse.as_str().unwrap_or_default().to_string(),
+                    LlmApiRawKindDto::Sse,
+                ))
             }
             Err(error) => Err(error),
         };
@@ -303,13 +338,28 @@ impl ChatCompletionRepository for ConsoleChatCompletionRepository {
     ) -> Result<ChatCompletionRepositoryGenerateResponse, DomainError> {
         let exchange = Exchange::start(source, config, endpoint_path, payload, true);
         log_request(source, config, endpoint_path, payload);
-        let result = self.inner.generate_with_deltas(source, config, endpoint_path, payload, on_delta).await;
+        let result = self
+            .inner
+            .generate_with_deltas(source, config, endpoint_path, payload, on_delta)
+            .await;
         self.finish_json(exchange, &result);
         result
     }
 
     async fn close_provider_session(&self, session_id: &str) {
         self.inner.close_provider_session(session_id).await;
+    }
+
+    fn describe_request<'a>(
+        &self,
+        source: ChatCompletionSource,
+        config: &ChatCompletionApiConfig,
+        endpoint_path: &str,
+        payload: &'a Value,
+        call: GenerationCall,
+    ) -> Result<WireRequest<'a>, DomainError> {
+        self.inner
+            .describe_request(source, config, endpoint_path, payload, call)
     }
 }
 

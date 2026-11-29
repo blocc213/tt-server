@@ -4,15 +4,20 @@
 //! and pushes it through Tauri events; the browser has no event channel, so the
 //! viewers poll these stores by monotonically increasing `id`.
 
+use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::fmt;
-use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde_json::{Map, Value};
 use tracing::Subscriber;
 use tracing_subscriber::layer::{Context, Layer};
+use tt_adapter_provider_http::llm_exchange_view::{
+    merge_stream_events, project_response_view, request_view,
+};
 use tt_application::dto::dev_observability_dto::{
-    BackendLogEntryDto, LlmApiLogIndexEntryDto, LlmApiLogPreviewDto, LlmApiLogRawDto,
+    BackendLogEntryDto, ExchangeViewDto, LlmApiLogIndexEntryDto, LlmApiLogPreviewDto,
+    LlmApiLogRawDto, LlmApiLogViewDto, LlmApiRawKindDto, RequestKindDto,
 };
 
 const BACKEND_LOG_BUFFER_LIMIT: usize = 800;
@@ -32,7 +37,11 @@ pub struct BackendLogStore {
 impl BackendLogStore {
     pub fn tail(&self, limit: usize) -> Vec<BackendLogEntryDto> {
         let entries = self.entries.lock();
-        entries.iter().skip(entries.len().saturating_sub(limit)).cloned().collect()
+        entries
+            .iter()
+            .skip(entries.len().saturating_sub(limit))
+            .cloned()
+            .collect()
     }
 
     fn push(&self, level: String, target: String, mut message: String) {
@@ -193,7 +202,61 @@ impl LlmApiLogStore {
         self.find(id, |entry| entry.raw.clone())
     }
 
+    /// The structured view the request inspector shows, projected the way the
+    /// desktop log store projects its persisted entries.
+    pub fn view(&self, id: u64) -> Option<LlmApiLogViewDto> {
+        self.find(id, |entry| {
+            let preview = &entry.preview;
+            // Server logs record Chat Completion only.
+            let kind = RequestKindDto::Chat;
+            let request_value =
+                serde_json::from_str::<Value>(&entry.raw.request_raw).unwrap_or(Value::Null);
+            let mut response = match entry.raw.response_raw_kind {
+                Some(LlmApiRawKindDto::Json) => {
+                    serde_json::from_str::<Value>(&entry.raw.response_raw)
+                        .ok()
+                        .map(|value| project_response_view(kind, &value, Some("")))
+                }
+                Some(LlmApiRawKindDto::Sse) => {
+                    let events =
+                        entry.raw.response_raw.lines().filter_map(|line| {
+                            serde_json::from_str::<Map<String, Value>>(line).ok()
+                        });
+                    Some(project_response_view(
+                        kind,
+                        &merge_stream_events(kind, events),
+                        None,
+                    ))
+                }
+                None => None,
+            };
+            if let Some(error) = &preview.error_message {
+                response.get_or_insert_default().error = Some(error.clone());
+            }
+            LlmApiLogViewDto {
+                id: preview.id,
+                timestamp_ms: preview.timestamp_ms,
+                level: preview.level.clone(),
+                ok: preview.ok,
+                source: preview.source.clone(),
+                model: preview.model.clone(),
+                endpoint: preview.endpoint.clone(),
+                duration_ms: preview.duration_ms,
+                stream: preview.stream,
+                response_raw_kind: preview.response_raw_kind,
+                view: ExchangeViewDto {
+                    request: request_view(kind, &request_value, None),
+                    response,
+                },
+            }
+        })
+    }
+
     fn find<T>(&self, id: u64, map: impl FnOnce(&LlmApiLogEntry) -> T) -> Option<T> {
-        self.entries.lock().iter().find(|entry| entry.preview.id == id).map(map)
+        self.entries
+            .lock()
+            .iter()
+            .find(|entry| entry.preview.id == id)
+            .map(map)
     }
 }

@@ -2,6 +2,15 @@
 
 本文记录把 TauriTavern 以纯浏览器 + HTTP 服务器形式运行（`src-tauri/crates/tauritavern-server`）的改造工作。上游 TauriTavern 只有桌面/移动宿主；服务器宿主是本分支新增的，复用同一套 application service 与 adapter，不另写业务逻辑。
 
+## 2.5 升级
+
+- 以 upstream v2.5.0 为准：内置资源端口沿用 `tt_ports::bundled_resource`，桌面 `BundledResources` 只是它的别名；外部导入下载改用新的 `tt-adapter-external-import`。
+- 生成流的读取/关闭/取消改由 upstream `GenerationRuntime` 承担（`read_generation_stream`、`close_generation_stream`、`cancel_generation`、`get_generation_notification_state`）；服务器后台生成的作业表照旧，只换成 runtime 的流接口。
+- 端点许可改为按来源（origin）记录；vector、SD、翻译、TTS、MCP 发现/刷新/测试与 Legacy MCP 调用与桌面一样先检查许可。导入来源许可沿用同一 403 + 确认 + 重试流程（`grant_import_source`）。
+- 新增服务器命令：Text Completion（status/props/generate/stream/encode/Ollama 与 TabbyAPI 下载）、AI Horde、CORS 代理（`/rpc-raw/send_cors_proxy_request`）、`count_text_tokens`、`list_world_info`、OpenRouter 提供方/授权码交换、请求预览、LLM 日志结构化视图、`stage_content_from_url`/`open_staged_file`。
+- LLM 交换的可读视图从桌面日志模块移入 `tt-adapter-provider-http::llm_exchange_view`，桌面日志、请求预览与服务器 `/llmlog` 共用同一投影。
+- 原生专属命令不暴露：抽屉栏、系统分享 staging、目录选择、Agent 实时投影（`open/stream_agent_run_live_projection`，前端在服务器模式下明确报不可用）。
+
 ## 2.4 升级
 
 - 以 upstream v2.4.0 的分块提交、原始文档字节与 reader/cold-swipe 架构为准；不恢复旧 `chat_payload_commit_*`、旧设置视图或 native picker 浏览器调用。

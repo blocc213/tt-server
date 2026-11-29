@@ -12,6 +12,15 @@ function identity() {
     return value;
 }
 
+/** A plain browser served by the HTTP server host gets no injected identity. */
+export function installServerHostIdentity() {
+    if (!globalThis.__TAURITAVERN_HOST__) {
+        globalThis.__TAURITAVERN_HOST__ = Object.freeze({ platform: 'browser', kind: 'server' });
+    }
+}
+
 export function hostPlatform() { return identity().platform; }
 export function isMobileHost() { return identity().kind === 'mobile'; }
+/** False until an identity exists: a plain browser gets one only after init.js. */
+export function isServerHost() { return globalThis.__TAURITAVERN_HOST__?.kind === 'server'; }
 export function isDesktopHost() { return identity().kind === 'desktop'; }

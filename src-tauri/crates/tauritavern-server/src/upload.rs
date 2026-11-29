@@ -156,6 +156,33 @@ impl UploadStaging {
         }
     }
 
+    /// Renames an active staged download to its detected extension; the new
+    /// path stays active, so `stage_file_discard` and staged-path checks accept it.
+    pub async fn adopt_renamed(&self, path: &Path, extension: &str) -> Result<String, ServerError> {
+        let extension = sanitize_extension(extension)?;
+        let mut active = self.active.lock().await;
+        if !active.remove(path) {
+            return Err(ServerError::NotFound("Upload session not found".into()));
+        }
+        let renamed = path.with_extension(extension);
+        if let Err(error) = tokio::fs::rename(path, &renamed).await {
+            active.insert(path.to_path_buf());
+            return Err(ServerError::Internal(format!(
+                "Failed to stage content: {error}"
+            )));
+        }
+        active.insert(renamed.clone());
+        Ok(renamed.to_string_lossy().into_owned())
+    }
+
+    /// Opens a staged file for reading by the page that staged it.
+    pub async fn open(&self, file_path: &str) -> Result<tokio::fs::File, ServerError> {
+        let path = self.validate_path(file_path)?;
+        tokio::fs::File::open(&path)
+            .await
+            .map_err(|error| ServerError::Internal(format!("Failed to open staged file: {error}")))
+    }
+
     async fn validate_active(&self, file_path: &str) -> Result<PathBuf, ServerError> {
         let path = self.validate_path(file_path)?;
         if !self.active.lock().await.contains(&path) {

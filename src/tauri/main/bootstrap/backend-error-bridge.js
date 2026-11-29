@@ -1,6 +1,6 @@
 // @ts-check
 
-import { invoke, listen } from '../../../tauri-bridge.js';
+import { invoke, isTauri, listen } from '../../../tauri-bridge.js';
 
 const TAURI_BACKEND_ERROR_EVENT = 'tauritavern-backend-error';
 const FRONTEND_BACKEND_ERROR_EVENT = 'tauritavern:backend-error';
@@ -44,7 +44,8 @@ function publishBackendError(payload) {
 }
 
 export async function installBackendErrorBridge() {
-    if (typeof window.__TAURI__?.event?.listen !== 'function') return;
+    // The server host reports failures in each HTTP response; there is no event stream.
+    if (!isTauri()) return;
     await listen(TAURI_BACKEND_ERROR_EVENT, (event) => {
         publishBackendError(event?.payload);
     });

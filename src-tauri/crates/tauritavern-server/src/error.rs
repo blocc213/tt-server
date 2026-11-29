@@ -25,6 +25,8 @@ pub enum ServerError {
     Unauthorized(String),
     #[error("Endpoint authorization required: {0}")]
     EndpointAuthorizationRequired(String),
+    #[error("Import source authorization required: {0}")]
+    ImportSourceAuthorizationRequired(String),
 
     #[error("{0}")]
     Cancelled(String),
@@ -43,7 +45,9 @@ impl ServerError {
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-            Self::EndpointAuthorizationRequired(_) => StatusCode::FORBIDDEN,
+            Self::EndpointAuthorizationRequired(_) | Self::ImportSourceAuthorizationRequired(_) => {
+                StatusCode::FORBIDDEN
+            }
             Self::Cancelled(_) => StatusCode::REQUEST_TIMEOUT,
             Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -95,9 +99,17 @@ impl From<DomainError> for ServerError {
             DomainError::WorkspaceWriteConflict { kind, .. } => {
                 Self::BadRequest(format!("Workspace write conflict: {kind}"))
             }
-            DomainError::FileIo { operation, path, source } => Self::Internal(format!("{operation} {path}: {source}")),
-            DomainError::WorkspaceFileNotText { path } => Self::BadRequest(format!("Workspace file is not UTF-8 text: {path}")),
-            DomainError::WorkspaceAccessDenied { path, operation } => Self::Unauthorized(format!("Cannot {operation} `{path}`: access is not allowed for this task")),
+            DomainError::FileIo {
+                operation,
+                path,
+                source,
+            } => Self::Internal(format!("{operation} {path}: {source}")),
+            DomainError::WorkspaceFileNotText { path } => {
+                Self::BadRequest(format!("Workspace file is not UTF-8 text: {path}"))
+            }
+            DomainError::WorkspaceAccessDenied { path, operation } => Self::Unauthorized(format!(
+                "Cannot {operation} `{path}`: access is not allowed for this task"
+            )),
         }
     }
 }
@@ -111,9 +123,24 @@ impl From<serde_json::Error> for ServerError {
 impl IntoResponse for ServerError {
     fn into_response(self) -> Response {
         if let Self::EndpointAuthorizationRequired(endpoint) = &self {
-            return (StatusCode::FORBIDDEN, Json(json!({"error":"endpoint_authorization_required","endpoint":endpoint}))).into_response();
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"endpoint_authorization_required","endpoint":endpoint})),
+            )
+                .into_response();
         }
-        let status = if self.is_integrity_conflict() { StatusCode::CONFLICT } else { self.status() };
+        if let Self::ImportSourceAuthorizationRequired(source) = &self {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"import_source_authorization_required","source":source})),
+            )
+                .into_response();
+        }
+        let status = if self.is_integrity_conflict() {
+            StatusCode::CONFLICT
+        } else {
+            self.status()
+        };
         if status.is_server_error() {
             tracing::error!(error = %self, "Request failed");
         } else {
@@ -121,7 +148,11 @@ impl IntoResponse for ServerError {
         }
 
         if self.is_integrity_conflict() {
-            return (status, Json(json!({"error":"integrity", "message":self.to_string()}))).into_response();
+            return (
+                status,
+                Json(json!({"error":"integrity", "message":self.to_string()})),
+            )
+                .into_response();
         }
         (status, Json(json!({ "error": self.to_string() }))).into_response()
     }

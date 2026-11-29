@@ -11,9 +11,8 @@ import { createGenerationLifecycleService } from '../src/tauri/main/services/ai/
         progressThrottleMs: 4000,
         progressMinCharsDelta: 160,
         notificationService: {
-            async preparePermission() { permissionRequests += 1; return 'granted'; },
-            async getPermissionState() { return 'granted'; },
-            async show(notification) { notifications.push(notification); },
+            async prepareForGeneration() { permissionRequests += 1; return true; },
+            async notifyIfAllowed(notification) { notifications.push(notification); },
         },
         shouldNotifyCompletion: () => true,
         getNotificationTexts: () => ({

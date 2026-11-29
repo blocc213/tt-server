@@ -27,8 +27,10 @@ use crate::state::AppState;
 
 type Handled = Result<Value, ServerError>;
 
-
-pub(crate) fn arg<T: serde::de::DeserializeOwned>(args: &Value, key: &str) -> Result<T, ServerError> {
+pub(crate) fn arg<T: serde::de::DeserializeOwned>(
+    args: &Value,
+    key: &str,
+) -> Result<T, ServerError> {
     let value = args
         .get(key)
         .ok_or_else(|| ServerError::BadRequest(format!("Missing argument `{key}`")))?;
@@ -67,7 +69,6 @@ const EXPOSED_COMMANDS: &[&str] = &[
     "get_character",
     "get_character_chats_by_id",
     "get_character_chats",
-    "update_character",
     "update_character_card_data",
     "adopt_character_lorebook",
     "resolve_character_lorebook_adoption",
@@ -76,7 +77,9 @@ const EXPOSED_COMMANDS: &[&str] = &[
     "delete_character",
     "rename_character",
     "duplicate_character",
-    "stage_file_begin", "stage_file_finish", "stage_file_discard",
+    "stage_file_begin",
+    "stage_file_finish",
+    "stage_file_discard",
     "start_import_data_archive",
     "start_export_data_archive",
     "get_data_archive_job_status",
@@ -89,7 +92,8 @@ const EXPOSED_COMMANDS: &[&str] = &[
     "export_character_content",
     "count_openai_tokens_batch",
     "count_openai_token_prefixes",
-    "encode_tokens", "decode_tokens",
+    "encode_tokens",
+    "decode_tokens",
     "build_openai_logit_bias",
     "get_all_backgrounds",
     "get_all_background_metadata",
@@ -111,7 +115,6 @@ const EXPOSED_COMMANDS: &[&str] = &[
     "get_extension_branches",
     "switch_extension_branch",
     "move_extension",
-    "download_external_import_url",
     "rename_extension_store_key",
     "list_extension_store_tables",
     "list_extension_store_keys",
@@ -258,9 +261,6 @@ const EXPOSED_COMMANDS: &[&str] = &[
     "get_openrouter_credits",
     "get_nanogpt_model_providers",
     "get_nanogpt_credits",
-    "get_siliconflow_embedding_models",
-    "get_workers_ai_embedding_models",
-    "get_workers_ai_multimodal_models",
     "sd_handle",
     "cancel_sd_request",
     "translate_text",
@@ -319,8 +319,15 @@ fn is_exposed(command: &str) -> bool {
 
 async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
     match command {
-        "list_extension_store_keys" => ok(state.services.extension_store_service.list_keys(
-            &arg::<String>(&args, "namespace")?, opt_arg::<String>(&args, "table")?.as_deref(), arg(&args, "kind")?).await?),
+        "list_extension_store_keys" => ok(state
+            .services
+            .extension_store_service
+            .list_keys(
+                &arg::<String>(&args, "namespace")?,
+                opt_arg::<String>(&args, "table")?.as_deref(),
+                arg(&args, "kind")?,
+            )
+            .await?),
         // ---- readiness / bootstrap -------------------------------------------------
         "is_ready" => ok(true),
         "wait_for_backend_ready" => ok(Value::Null),
@@ -373,11 +380,6 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
             .chat_service
             .get_character_chats(&arg::<String>(&args, "characterName")?)
             .await?),
-        "update_character" => ok(state
-            .services
-            .character_service
-            .update_character(&arg::<String>(&args, "name")?, arg(&args, "dto")?)
-            .await?),
         "update_character_card_data" => {
             let dto: Value = arg(&args, "dto")?;
             staged_field(state, &dto, "avatar_path")?;
@@ -390,8 +392,21 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
                 )
                 .await?)
         }
-        "adopt_character_lorebook" => ok(state.services.character_service.adopt_character_lorebook(&arg::<String>(&args, "name")?).await?),
-        "resolve_character_lorebook_adoption" => ok(state.services.character_service.resolve_lorebook_adoption(arg(&args, "dto")?).await?),
+        "adopt_character_lorebook" => ok(state
+            .services
+            .character_service
+            .adopt_character_lorebook(
+                &arg::<tt_application::dto::character_dto::AdoptCharacterLorebookDto>(
+                    &args, "dto",
+                )?
+                .name,
+            )
+            .await?),
+        "resolve_character_lorebook_adoption" => ok(state
+            .services
+            .character_service
+            .resolve_lorebook_adoption(arg(&args, "dto")?)
+            .await?),
         "merge_character_card_data" => ok(state
             .services
             .character_service
@@ -448,8 +463,13 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
         // ---- upload staging ---------------------------------------------------------
         "stage_file_begin" => {
             let dto: Value = arg(&args, "dto")?;
-            ok(state.upload_staging
-                .begin(dto["kind"].as_str().unwrap_or("generic"), dto["preferred_extension"].as_str().unwrap_or("bin"), dto["size"].as_u64().unwrap_or(0))
+            ok(state
+                .upload_staging
+                .begin(
+                    dto["kind"].as_str().unwrap_or("generic"),
+                    dto["preferred_extension"].as_str().unwrap_or("bin"),
+                    dto["size"].as_u64().unwrap_or(0),
+                )
                 .await?)
         }
         "stage_file_finish" => ok(json!({
@@ -555,8 +575,16 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
             .tokenization_service
             .count_openai_token_prefixes(arg(&args, "dto")?)
             .await?),
-        "encode_tokens" => ok(state.services.tokenization_service.encode_tokens(arg(&args, "dto")?).await?),
-        "decode_tokens" => ok(state.services.tokenization_service.decode_tokens(arg(&args, "dto")?).await?),
+        "encode_tokens" => ok(state
+            .services
+            .tokenization_service
+            .encode_tokens(arg(&args, "dto")?)
+            .await?),
+        "decode_tokens" => ok(state
+            .services
+            .tokenization_service
+            .decode_tokens(arg(&args, "dto")?)
+            .await?),
         "build_openai_logit_bias" => ok(state
             .services
             .tokenization_service
@@ -725,15 +753,6 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
             )
             .await?),
 
-        // ---- external content import -------------------------------------------------
-        // The in-page router whitelists the host before calling this, then turns
-        // the PNG bytes back into a Response the upstream import path consumes.
-        "download_external_import_url" => ok(state
-            .services
-            .content_service
-            .download_external_import_url(&arg::<String>(&args, "url")?)
-            .await?),
-
         "rename_extension_store_key" => ok(state
             .services
             .extension_store_service
@@ -783,20 +802,27 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
         "devlog_get_llm_api_log_preview" => {
             let id: u64 = arg(&args, "id")?;
             state.services.llm_api_logs.preview(id).map_or_else(
-                || Err(ServerError::NotFound(format!("LLM API log {id} is no longer kept"))),
+                || {
+                    Err(ServerError::NotFound(format!(
+                        "LLM API log {id} is no longer kept"
+                    )))
+                },
                 ok,
             )
         }
         "devlog_get_llm_api_log_raw" => {
             let id: u64 = arg(&args, "id")?;
             state.services.llm_api_logs.raw(id).map_or_else(
-                || Err(ServerError::NotFound(format!("LLM API log {id} is no longer kept"))),
+                || {
+                    Err(ServerError::NotFound(format!(
+                        "LLM API log {id} is no longer kept"
+                    )))
+                },
                 ok,
             )
         }
 
         // ---- settings --------------------------------------------------------------
-
         "chat_history_generation_started" => ok(state
             .services
             .chat_history_coordinator
@@ -908,22 +934,29 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
             .collect::<Vec<_>>()),
         "save_preset" => {
             let dto: tt_application::dto::preset_dto::SavePresetDto = arg(&args, "dto")?;
-            let preset = state.services.preset_service.create_preset(
-                dto.name.clone(),
-                &dto.api_id,
-                dto.preset,
-            )?;
-            state.services.preset_service.save_preset(&preset).await?;
-            ok(json!({ "name": preset.name }))
-        }
-        "save_theme" => {
-            let dto: tt_application::dto::theme_dto::SaveThemeDto = arg(&args, "dto")?;
-            ok(state
+            if dto.name.trim().is_empty() {
+                return Err(ServerError::BadRequest(
+                    "Preset name cannot be empty".into(),
+                ));
+            }
+            let preset_type = tt_domain::models::preset::PresetType::from_api_id(&dto.api_id)
+                .ok_or_else(|| {
+                    ServerError::BadRequest(format!("Unknown API ID: {}", dto.api_id))
+                })?;
+            state
                 .services
-                .theme_service
-                .save_theme(&dto.name, dto.data)
-                .await?)
+                .preset_service
+                .save_preset(&dto.name, &preset_type, &dto.preset_json)
+                .await?;
+            ok(tt_application::dto::preset_dto::SavePresetResponseDto::new(
+                dto.name,
+            ))
         }
+        "save_theme" => ok(state
+            .services
+            .theme_service
+            .save_theme(&arg::<String>(&args, "json")?)
+            .await?),
 
         "delete_world_info" => {
             let dto: tt_application::dto::world_info_dto::DeleteWorldInfoDto = arg(&args, "dto")?;
@@ -997,16 +1030,12 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
         }
 
         "update_tauritavern_settings" => {
+            // Key exposure and the request proxy have their own commands
+            // (`set_keys_exposure`, `set_request_proxy`), deliberately not exposed:
+            // a browser session must not unlock secret readback or reroute every
+            // outbound request through a proxy of its choosing.
             let dto: tt_application::dto::settings_dto::UpdateTauriTavernSettingsDto =
                 arg(&args, "dto")?;
-            // Upstream keeps both in config.yaml, not the UI: a browser session
-            // must not be able to unlock secret readback or reroute every
-            // outbound request through a proxy of its choosing.
-            if dto.allow_keys_exposure.is_some() || dto.request_proxy.is_some() {
-                return Err(ServerError::Unauthorized(
-                    "Key exposure and request proxy are server configuration in server mode".into(),
-                ));
-            }
             let retention_changed = dto
                 .agent
                 .as_ref()
@@ -1037,12 +1066,12 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
         "save_quick_reply_set" => ok(state
             .services
             .quick_reply_service
-            .save_quick_reply_set(arg(&args, "payload")?)
+            .save_quick_reply_set(&arg::<String>(&args, "json")?)
             .await?),
         "delete_quick_reply_set" => ok(state
             .services
             .quick_reply_service
-            .delete_quick_reply_set(arg(&args, "payload")?)
+            .delete_quick_reply_set(&arg::<String>(&args, "name")?)
             .await?),
 
         // ---- LLM connections ---------------------------------------------------------
@@ -1097,10 +1126,16 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
                 .await?;
             let visible_tools = services
                 .agent_runtime_service
-                .visible_model_tools(&profile).await?;
+                .visible_model_tools(&profile)
+                .await?;
             ok(services
                 .prompt_assembly_service
-                .prepare_frontend_prompt_assembly(dto, profile, &visible_tools, tt_domain::models::agent::AgentInvocationExitPolicy::RunFinishAllowed)
+                .prepare_frontend_prompt_assembly(
+                    dto,
+                    profile,
+                    &visible_tools,
+                    tt_domain::models::agent::AgentInvocationExitPolicy::RunFinishAllowed,
+                )
                 .await?)
         }
         "build_agent_current_model_connection_snapshot" => {
@@ -1139,8 +1174,15 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
                 issues: list.issues,
             })
         }
-        "list_agent_tools" => ok(state.services.agent_runtime_service.tool_catalog_items(
-            opt_arg::<agent_dto::AgentListToolsDto>(&args,"dto")?.unwrap_or_default().context).await?),
+        "list_agent_tools" => ok(state
+            .services
+            .agent_runtime_service
+            .tool_catalog_items(
+                opt_arg::<agent_dto::AgentListToolsDto>(&args, "dto")?
+                    .unwrap_or_default()
+                    .context,
+            )
+            .await?),
         "resolve_agent_system_prompt" => {
             let dto: agent_dto::AgentResolveSystemPromptDto = arg(&args, "dto")?;
             ok(agent_dto::AgentResolveSystemPromptResultDto {
@@ -1174,7 +1216,11 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
         }
         "save_agent_profile" => {
             let dto: agent_dto::AgentSaveProfileDto = arg(&args, "dto")?;
-            ok(state.services.agent_runtime_service.save_profile(dto.profile).await?)
+            ok(state
+                .services
+                .agent_runtime_service
+                .save_profile(dto.profile)
+                .await?)
         }
         "delete_agent_profile" => {
             let dto: agent_dto::AgentProfileIdDto = arg(&args, "dto")?;
@@ -1274,11 +1320,18 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
         }
 
         // ---- agent skills --------------------------------------------------------------
-        "download_skill_import_url" => ok(state
-            .services
-            .skill_service
-            .download_import_url(&arg::<String>(&args, "url")?)
-            .await?),
+        "download_skill_import_url" => {
+            let sources = crate::import_sources::ServerImportSources::new(
+                &state.services.import_source_access_service,
+            );
+            ok(sources.finish(
+                state
+                    .services
+                    .skill_service
+                    .download_import_url(&arg::<String>(&args, "url")?, &sources)
+                    .await,
+            )?)
+        }
         "list_skills" => ok(state
             .services
             .skill_service
@@ -1524,7 +1577,7 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
                 &arg::<String>(&args, "chatId")?,
                 &arg::<String>(&args, "namespace")?,
                 &arg::<String>(&args, "key")?,
-                arg(&args, "value")?,
+                &arg::<String>(&args, "valueJson")?,
             )
             .await?),
         "update_group_chat_store_json" => ok(state
@@ -1534,7 +1587,7 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
                 &arg::<String>(&args, "chatId")?,
                 &arg::<String>(&args, "namespace")?,
                 &arg::<String>(&args, "key")?,
-                arg(&args, "value")?,
+                &arg::<String>(&args, "valueJson")?,
             )
             .await?),
         "rename_group_chat_store_key" => ok(state
@@ -1603,7 +1656,7 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
                 &arg::<String>(&args, "fileName")?,
                 &arg::<String>(&args, "namespace")?,
                 &arg::<String>(&args, "key")?,
-                arg(&args, "value")?,
+                &arg::<String>(&args, "valueJson")?,
             )
             .await?),
         "update_character_chat_store_json" => ok(state
@@ -1614,7 +1667,7 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
                 &arg::<String>(&args, "fileName")?,
                 &arg::<String>(&args, "namespace")?,
                 &arg::<String>(&args, "key")?,
-                arg(&args, "value")?,
+                &arg::<String>(&args, "valueJson")?,
             )
             .await?),
         "rename_character_chat_store_key" => ok(state
@@ -1743,7 +1796,7 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
                 .restore_default_preset(&dto.name, &preset_type)
                 .await?
             {
-                Some(preset) => ok(RestorePresetResponseDto::new(true, preset.data)),
+                Some(preset) => ok(RestorePresetResponseDto::new(true, preset)),
                 None => ok(RestorePresetResponseDto::not_found()),
             }
         }
@@ -1752,18 +1805,8 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
         "upload_avatar" => {
             let file_path: String = arg(&args, "filePath")?;
             staged(state, &file_path)?;
-            let crop = match opt_arg::<String>(&args, "crop")? {
-                Some(crop) => Some(
-                    serde_json::from_str::<tt_domain::models::avatar::CropInfo>(&crop).map_err(
-                        |error| {
-                            ServerError::BadRequest(format!(
-                                "Invalid avatar crop information: {error}"
-                            ))
-                        },
-                    )?,
-                ),
-                None => None,
-            };
+            let crop: Option<tt_application::dto::avatar_image_dto::ImageCropDto> =
+                opt_arg(&args, "crop")?;
             ok(state
                 .services
                 .avatar_service
@@ -1814,15 +1857,23 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
             .delete_user_image(&arg::<String>(&args, "path")?)
             .await?),
         "get_assets_library" => ok(state.services.asset_service.list_assets().await?),
-        "download_asset" => ok(state
-            .services
-            .asset_service
-            .download_asset(
-                &arg::<String>(&args, "url")?,
-                &arg::<String>(&args, "category")?,
-                &arg::<String>(&args, "filename")?,
-            )
-            .await?),
+        "download_asset" => {
+            let sources = crate::import_sources::ServerImportSources::new(
+                &state.services.import_source_access_service,
+            );
+            ok(sources.finish(
+                state
+                    .services
+                    .asset_service
+                    .download_asset(
+                        &arg::<String>(&args, "url")?,
+                        &arg::<String>(&args, "category")?,
+                        &arg::<String>(&args, "filename")?,
+                        &sources,
+                    )
+                    .await,
+            )?)
+        }
         "delete_asset" => ok(state
             .services
             .asset_service
@@ -1861,50 +1912,49 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
             .provider_metadata_service
             .nanogpt_credits()
             .await?),
-        "get_siliconflow_embedding_models" => ok(state
-            .services
-            .provider_metadata_service
-            .siliconflow_embedding_models(arg(&args, "dto")?)
-            .await?),
-        "get_workers_ai_embedding_models" => ok(state
-            .services
-            .provider_metadata_service
-            .workers_ai_embedding_models(arg(&args, "dto")?)
-            .await?),
-        "get_workers_ai_multimodal_models" => ok(state
-            .services
-            .provider_metadata_service
-            .workers_ai_multimodal_models(arg(&args, "dto")?)
-            .await?),
 
         // ---- image generation / translation / TTS ------------------------------------
         "sd_handle" => {
             let request_id = request_id(&args)?;
-            ok(state
-                .services
-                .stable_diffusion_service
-                .handle_request(&request_id, arg(&args, "path")?, arg(&args, "body")?)
-                .await?)
+            let path: String = arg(&args, "path")?;
+            let body: Value = arg(&args, "body")?;
+            let service = &state.services.stable_diffusion_service;
+            crate::rpc_services::ensure_endpoint(
+                state,
+                service.resolve_user_endpoint(&path, &body)?.as_ref(),
+            )
+            .await?;
+            ok(service.handle_request(&request_id, path, body).await?)
         }
         "cancel_sd_request" => {
             let request_id = request_id(&args)?;
             state
                 .services
                 .stable_diffusion_service
-                .cancel_request(&request_id)
-                .await;
+                .cancel_request(&request_id);
             ok(Value::Null)
         }
-        "translate_text" => ok(state
-            .services
-            .translate_service
-            .translate(&arg::<String>(&args, "provider")?, arg(&args, "body")?)
-            .await?),
-        "tts_handle" => ok(state
-            .services
-            .tts_service
-            .handle_request(arg(&args, "path")?, arg(&args, "body")?)
-            .await?),
+        "translate_text" => {
+            let provider: String = arg(&args, "provider")?;
+            let service = &state.services.translate_service;
+            crate::rpc_services::ensure_endpoint(
+                state,
+                service.resolve_user_endpoint(&provider).await?.as_ref(),
+            )
+            .await?;
+            ok(service.translate(&provider, arg(&args, "body")?).await?)
+        }
+        "tts_handle" => {
+            let path: String = arg(&args, "path")?;
+            let body: Value = arg(&args, "body")?;
+            let service = &state.services.tts_service;
+            crate::rpc_services::ensure_endpoint(
+                state,
+                service.resolve_user_endpoint(&path, &body).as_ref(),
+            )
+            .await?;
+            ok(service.handle_request(path, body).await?)
+        }
 
         other => Err(ServerError::NotFound(format!(
             "Command `{other}` is not available in server mode"
@@ -1953,16 +2003,111 @@ fn request_id(args: &Value) -> Result<String, ServerError> {
     Ok(request_id)
 }
 
+/// Mirrors `agent_commands::prune_agent_chat_persistent_states`: keeps every
+/// state id still referenced by the chat, prunes the rest of the candidates.
+async fn prune_agent_chat_persistent_states(
+    state: &Arc<AppState>,
+    dto: agent_dto::AgentPruneChatPersistentStatesDto,
+) -> Handled {
+    use tt_domain::models::agent::AgentChatRef;
+
+    let AgentChatRef::Character {
+        character_id,
+        file_name,
+    } = &dto.chat_ref
+    else {
+        return Err(ServerError::BadRequest(
+            "agent.group_persistent_state_prune_unsupported".into(),
+        ));
+    };
+    let candidate_state_ids = dto.candidate_state_ids.ok_or_else(|| {
+        ServerError::BadRequest("agent.persistent_state_prune_candidates_required".into())
+    })?;
+
+    let payload = state
+        .services
+        .chat_service
+        .get_chat_payload(character_id, file_name)
+        .await?;
+    let retained_state_ids: std::collections::BTreeSet<String> = payload
+        .iter()
+        .flat_map(|item| {
+            let swipes = item
+                .get("swipe_info")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten();
+            std::iter::once(item).chain(swipes)
+        })
+        .filter_map(|entry| {
+            entry
+                .pointer("/extra/tauritavern/agent/persistStateId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(ToString::to_string)
+        })
+        .collect();
+
+    let prune = state
+        .services
+        .chat_service
+        .prune_agent_persistent_states(
+            &AgentChatWorkspaceTarget {
+                chat_ref: dto.chat_ref,
+                stable_chat_id: dto.stable_chat_id,
+            },
+            AgentPersistentStatePruneRequest {
+                retained_state_ids: retained_state_ids.into_iter().collect(),
+                candidate_state_ids,
+            },
+        )
+        .await?;
+    ok(agent_dto::AgentPruneChatPersistentStatesResultDto {
+        workspace_id: prune.workspace_id,
+        removed_state_ids: prune.removed_state_ids,
+    })
+}
+
+async fn bootstrap_metadata(state: &Arc<AppState>) -> Handled {
+    let services = &state.services;
+    let (characters, groups, avatars, secret_state) = tokio::try_join!(
+        async { Ok::<_, ServerError>(services.character_service.get_all_characters(true).await?) },
+        async { Ok::<_, ServerError>(services.group_service.get_all_groups().await?) },
+        async { Ok::<_, ServerError>(services.avatar_service.get_avatars().await?) },
+        async { Ok::<_, ServerError>(services.secret_service.read_secret_state().await?) },
+    )?;
+    ok(
+        json!({"ios_policy": services.ios_policy, "characters": characters,
+        "groups": groups.into_iter().map(tt_application::dto::group_dto::GroupDto::from).collect::<Vec<_>>(),
+        "avatars": avatars, "secret_state": secret_state}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-
-    async fn save_world(state:&Arc<AppState>,name:&str,data:Value) {
-        let begin=state.services.world_info_service.begin_commit().await.unwrap();
-        let bytes=serde_json::to_vec(&json!({"name":name,"data":data})).unwrap();
-        let size=state.services.world_info_service.append_commit(&begin.session_id,0,&bytes).await.unwrap();
-        state.services.world_info_service.finish_commit(&begin.session_id,size).await.unwrap();
+    async fn save_world(state: &Arc<AppState>, name: &str, data: Value) {
+        let begin = state
+            .services
+            .world_info_service
+            .begin_commit()
+            .await
+            .unwrap();
+        let bytes = serde_json::to_vec(&json!({"name":name,"data":data})).unwrap();
+        let size = state
+            .services
+            .world_info_service
+            .append_commit(&begin.session_id, 0, &bytes)
+            .await
+            .unwrap();
+        state
+            .services
+            .world_info_service
+            .finish_commit(&begin.session_id, size)
+            .await
+            .unwrap();
     }
     #[tokio::test]
     async fn world_info_commits_read_raw_bytes_with_browser_dto_contract() {
@@ -1989,10 +2134,23 @@ mod tests {
             "uid": 7, "key": ["城门"], "content": "城门在日落时关闭", "disable": false
         }}});
         save_world(&state, name, data.clone()).await;
-        let response = crate::rpc_bytes::dispatch(&state,"test","get_world_info",&json!({"dto":{"name":name}})).await.unwrap().unwrap();
-        assert_eq!(response.headers()[http::header::CONTENT_TYPE],"application/octet-stream");
-        let bytes=axum::body::to_bytes(response.into_body(),usize::MAX).await.unwrap();
-        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(),data);
+        let response = crate::rpc_bytes::dispatch(
+            &state,
+            "test",
+            "get_world_info",
+            &json!({"dto":{"name":name}}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            response.headers()[http::header::CONTENT_TYPE],
+            "application/octet-stream"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), data);
         drop(state);
         tokio::fs::remove_dir_all(root)
             .await
@@ -2143,7 +2301,10 @@ mod tests {
         // A tab still holding the first revision must not clobber the second.
         let (status, body) = save(first, Some(first_version), false).await;
         assert_eq!(status, http::StatusCode::CONFLICT);
-        assert_eq!(body, json!({"error": "Chat changed since it was loaded; reload or explicitly overwrite"}));
+        assert_eq!(
+            body,
+            json!({"error": "Chat changed since it was loaded; reload or explicitly overwrite"})
+        );
 
         let read = crate::chat::get_group_chat(
             State(state.clone()),
@@ -2491,7 +2652,7 @@ mod tests {
         tokio::fs::create_dir_all(&characters)
             .await
             .expect("characters dir");
-        let check = |name: &str| json!({"name": name});
+        let check = |name: &str| json!({"dto": {"name": name}});
 
         tokio::fs::write(
             characters.join("Plain.png"),
@@ -2504,7 +2665,7 @@ mod tests {
             .expect("check exposed")
             .expect("check plain card");
         assert_eq!(plain, json!({"status":"none"}));
-        save_world(&state,"Lore",world("local")).await;
+        save_world(&state, "Lore", world("local")).await;
         let book = json!({"name": "Lore", "entries": [{
             "uid": 1, "keys": ["alpha"], "content": "embedded", "extensions": {}
         }], "extensions": {}});
@@ -2516,14 +2677,13 @@ mod tests {
         .expect("write conflicting card");
 
         let conflict = dispatch(&state, "adopt_character_lorebook", check("Alice"))
-            .await.expect("adopt exposed").expect("adopt conflicting card");
+            .await
+            .expect("adopt exposed")
+            .expect("adopt conflicting card");
         assert_eq!(conflict["status"], json!("decision"));
-        let stale_token = conflict["token"]
-            .as_str()
-            .expect("token")
-            .to_string();
+        let stale_token = conflict["token"].as_str().expect("token").to_string();
 
-        save_world(&state,"Lore",world("edited meanwhile")).await;
+        save_world(&state, "Lore", world("edited meanwhile")).await;
         let resolve = |token: &str| {
             json!({"dto": {
                 "name": "Alice", "choice": "adopt", "token": token
@@ -2561,13 +2721,18 @@ mod tests {
         .expect("resolve with embedded");
         assert_eq!(resolved["status"], json!("linked"));
         assert!(
-            tokio::fs::read_to_string(root.join("default-user/worlds").join(format!("{}.json",resolved["world"].as_str().unwrap())))
-                .await
-                .expect("read resolved world")
-                .contains("embedded")
+            tokio::fs::read_to_string(
+                root.join("default-user/worlds")
+                    .join(format!("{}.json", resolved["world"].as_str().unwrap()))
+            )
+            .await
+            .expect("read resolved world")
+            .contains("embedded")
         );
         let after = dispatch(&state, "adopt_character_lorebook", check("Alice"))
-            .await.expect("adopt exposed").expect("adopt after resolution");
+            .await
+            .expect("adopt exposed")
+            .expect("adopt after resolution");
         assert_eq!(after["status"], json!("linked"));
 
         drop(state);
@@ -2651,83 +2816,4 @@ mod tests {
             assert!(is_exposed(command), "{command} must stay reachable");
         }
     }
-}
-
-/// Mirrors `agent_commands::prune_agent_chat_persistent_states`: keeps every
-/// state id still referenced by the chat, prunes the rest of the candidates.
-async fn prune_agent_chat_persistent_states(
-    state: &Arc<AppState>,
-    dto: agent_dto::AgentPruneChatPersistentStatesDto,
-) -> Handled {
-    use tt_domain::models::agent::AgentChatRef;
-
-    let AgentChatRef::Character {
-        character_id,
-        file_name,
-    } = &dto.chat_ref
-    else {
-        return Err(ServerError::BadRequest(
-            "agent.group_persistent_state_prune_unsupported".into(),
-        ));
-    };
-    let candidate_state_ids = dto.candidate_state_ids.ok_or_else(|| {
-        ServerError::BadRequest("agent.persistent_state_prune_candidates_required".into())
-    })?;
-
-    let payload = state
-        .services
-        .chat_service
-        .get_chat_payload(character_id, file_name)
-        .await?;
-    let retained_state_ids: std::collections::BTreeSet<String> = payload
-        .iter()
-        .flat_map(|item| {
-            let swipes = item
-                .get("swipe_info")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten();
-            std::iter::once(item).chain(swipes)
-        })
-        .filter_map(|entry| {
-            entry
-                .pointer("/extra/tauritavern/agent/persistStateId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-                .map(ToString::to_string)
-        })
-        .collect();
-
-    let prune = state
-        .services
-        .chat_service
-        .prune_agent_persistent_states(
-            &AgentChatWorkspaceTarget {
-                chat_ref: dto.chat_ref,
-                stable_chat_id: dto.stable_chat_id,
-            },
-            AgentPersistentStatePruneRequest {
-                retained_state_ids: retained_state_ids.into_iter().collect(),
-                candidate_state_ids,
-            },
-        )
-        .await?;
-    ok(agent_dto::AgentPruneChatPersistentStatesResultDto {
-        workspace_id: prune.workspace_id,
-        removed_state_ids: prune.removed_state_ids,
-    })
-}
-
-async fn bootstrap_metadata(state: &Arc<AppState>) -> Handled {
-    let services = &state.services;
-    let (characters, groups, avatars, secret_state) = tokio::try_join!(
-        async { Ok::<_, ServerError>(services.character_service.get_all_characters(true).await?) },
-        async { Ok::<_, ServerError>(services.group_service.get_all_groups().await?) },
-        async { Ok::<_, ServerError>(services.avatar_service.get_avatars().await?) },
-        async { Ok::<_, ServerError>(services.secret_service.read_secret_state().await?) },
-    )?;
-    ok(json!({"ios_policy": services.ios_policy, "characters": characters,
-        "groups": groups.into_iter().map(tt_application::dto::group_dto::GroupDto::from).collect::<Vec<_>>(),
-        "avatars": avatars, "secret_state": secret_state}))
 }

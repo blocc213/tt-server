@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use tt_contracts::byte_commit::CommitBegin;
+use tt_domain::errors::DomainError;
 use tt_ports::byte_reader::ByteReader;
 use tt_ports::repositories::chat_commit_repository::{
-    ChatCommitOperation, ChatCommitRepository, ChatCommitTarget, ChatSwipeSource,
-    ChatPayloadPrecondition, ChatPayloadVersion, CommittedChat,
+    ChatCommitOperation, ChatCommitRepository, ChatCommitTarget, ChatPayloadPrecondition,
+    ChatPayloadVersion, ChatSwipeSource, CommittedChat,
 };
 
 use crate::dto::chat_history_dto::{ChatHistoryLocator, CurrentCommitReason};
@@ -48,6 +49,20 @@ impl ChatCommitService {
             .await?)
     }
 
+    pub async fn open_payload_jsonl(
+        &self,
+        locator: ChatHistoryLocator,
+        allow_not_found: bool,
+    ) -> Result<Option<Box<dyn ByteReader>>, ApplicationError> {
+        validate_chat_history_locator(&locator)?;
+        found(
+            self.repository
+                .open_payload_jsonl(target_from_locator(locator))
+                .await,
+            allow_not_found,
+        )
+    }
+
     pub async fn begin_with_precondition(
         &self,
         locator: ChatHistoryLocator,
@@ -58,32 +73,53 @@ impl ChatCommitService {
         if let ChatCommitOperation::MetadataExtension { namespace } = &operation
             && namespace.trim().is_empty()
         {
-            return Err(ApplicationError::ValidationError("namespace is required".into()));
+            return Err(ApplicationError::ValidationError(
+                "namespace is required".into(),
+            ));
         }
-        Ok(self.repository.begin_with_precondition(target_from_locator(locator), operation, precondition).await?)
+        Ok(self
+            .repository
+            .begin_with_precondition(target_from_locator(locator), operation, precondition)
+            .await?)
     }
 
-    pub async fn read_version(&self, locator: ChatHistoryLocator) -> Result<Option<ChatPayloadVersion>, ApplicationError> {
+    pub async fn read_version(
+        &self,
+        locator: ChatHistoryLocator,
+    ) -> Result<Option<ChatPayloadVersion>, ApplicationError> {
         validate_chat_history_locator(&locator)?;
-        Ok(self.repository.read_version(&target_from_locator(locator)).await?)
+        Ok(self
+            .repository
+            .read_version(&target_from_locator(locator))
+            .await?)
     }
 
-    pub async fn open_payload_json_versioned(&self, locator: ChatHistoryLocator, allow_not_found: bool) -> Result<Option<(Box<dyn ByteReader>, ChatPayloadVersion)>, ApplicationError> {
+    pub async fn open_payload_json_versioned(
+        &self,
+        locator: ChatHistoryLocator,
+        allow_not_found: bool,
+    ) -> Result<Option<(Box<dyn ByteReader>, ChatPayloadVersion)>, ApplicationError> {
         validate_chat_history_locator(&locator)?;
-        match self.repository.open_payload_json_versioned(target_from_locator(locator)).await {
-            Ok(result) => Ok(Some(result)),
-            Err(tt_domain::errors::DomainError::NotFound(_)) if allow_not_found => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        found(
+            self.repository
+                .open_payload_json_versioned(target_from_locator(locator))
+                .await,
+            allow_not_found,
+        )
     }
 
-    pub async fn open_swipe_source_versioned(&self, locator: ChatHistoryLocator, allow_not_found: bool) -> Result<Option<(Arc<dyn ChatSwipeSource>, ChatPayloadVersion)>, ApplicationError> {
+    pub async fn open_swipe_source_versioned(
+        &self,
+        locator: ChatHistoryLocator,
+        allow_not_found: bool,
+    ) -> Result<Option<(Arc<dyn ChatSwipeSource>, ChatPayloadVersion)>, ApplicationError> {
         validate_chat_history_locator(&locator)?;
-        match self.repository.open_swipe_source_versioned(target_from_locator(locator)).await {
-            Ok(result) => Ok(Some(result)),
-            Err(tt_domain::errors::DomainError::NotFound(_)) if allow_not_found => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        found(
+            self.repository
+                .open_swipe_source_versioned(target_from_locator(locator))
+                .await,
+            allow_not_found,
+        )
     }
 
     pub async fn open_payload_json(
@@ -92,15 +128,12 @@ impl ChatCommitService {
         allow_not_found: bool,
     ) -> Result<Option<Box<dyn ByteReader>>, ApplicationError> {
         validate_chat_history_locator(&locator)?;
-        match self
-            .repository
-            .open_payload_json(target_from_locator(locator))
-            .await
-        {
-            Ok(reader) => Ok(Some(reader)),
-            Err(tt_domain::errors::DomainError::NotFound(_)) if allow_not_found => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        found(
+            self.repository
+                .open_payload_json(target_from_locator(locator))
+                .await,
+            allow_not_found,
+        )
     }
 
     pub async fn open_swipe_source(
@@ -109,15 +142,12 @@ impl ChatCommitService {
         allow_not_found: bool,
     ) -> Result<Option<Arc<dyn ChatSwipeSource>>, ApplicationError> {
         validate_chat_history_locator(&locator)?;
-        match self
-            .repository
-            .open_swipe_source(target_from_locator(locator))
-            .await
-        {
-            Ok(source) => Ok(Some(source)),
-            Err(tt_domain::errors::DomainError::NotFound(_)) if allow_not_found => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        found(
+            self.repository
+                .open_swipe_source(target_from_locator(locator))
+                .await,
+            allow_not_found,
+        )
     }
 
     pub async fn append(
@@ -135,7 +165,8 @@ impl ChatCommitService {
         expected_size: u64,
         commit_reason: CurrentCommitReason,
     ) -> Result<(), ApplicationError> {
-        self.finish_versioned(session_id, expected_size, commit_reason).await?;
+        self.finish_versioned(session_id, expected_size, commit_reason)
+            .await?;
         Ok(())
     }
 
@@ -154,6 +185,17 @@ impl ChatCommitService {
 
     pub async fn abort(&self, session_id: &str) -> Result<(), ApplicationError> {
         Ok(self.repository.abort(session_id).await?)
+    }
+}
+
+fn found<T>(
+    opened: Result<T, DomainError>,
+    allow_not_found: bool,
+) -> Result<Option<T>, ApplicationError> {
+    match opened {
+        Ok(value) => Ok(Some(value)),
+        Err(DomainError::NotFound(_)) if allow_not_found => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 

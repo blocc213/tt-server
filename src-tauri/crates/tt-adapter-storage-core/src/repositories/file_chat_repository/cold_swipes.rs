@@ -45,10 +45,24 @@ impl FileSwipeSource {
         }))
     }
 
-    pub(super) async fn open_versioned(path: &Path) -> Result<(Arc<dyn ChatSwipeSource>, tt_ports::repositories::chat_commit_repository::ChatPayloadVersion), DomainError> {
+    pub(super) async fn open_versioned(
+        path: &Path,
+    ) -> Result<
+        (
+            Arc<dyn ChatSwipeSource>,
+            tt_ports::repositories::chat_commit_repository::ChatPayloadVersion,
+        ),
+        DomainError,
+    > {
         let file = OpenedChatFile::open(path).await?;
         let version = file.version().await?;
-        Ok((Arc::new(Self { file, spans: Mutex::new(Vec::new()) }), version))
+        Ok((
+            Arc::new(Self {
+                file,
+                spans: Mutex::new(Vec::new()),
+            }),
+            version,
+        ))
     }
 
     fn record_span(&self, record: usize) -> io::Result<RecordSpan> {

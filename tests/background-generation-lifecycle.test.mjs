@@ -102,7 +102,7 @@ test('OpenAI transport requires request opt-in and enabled setting', async () =>
     let enabled = true;
     const dependencies = {
         getChatCompletionModel: () => 'test-model', oai_settings: {},
-        createGenerationParameters: async () => ({ generate_data: {}, stream: true, canMultiSwipe: false }),
+        createCurrentGenerationParameters: async () => ({ generate_data: {}, stream: true, canMultiSwipe: false }),
         eventSource: { emit: async () => {} }, event_types: {},
         isBackgroundGenerationEnabled: () => enabled,
         sendBackgroundGenerateRequest: module.sendBackgroundGenerateRequest,

@@ -33,6 +33,7 @@ credentials.json
 service-account*.json
 service_account*.json
 .playwright-mcp
+.rstest
 
 # Editor directories and files
 .vscode/*
@@ -58,3 +59,4 @@ packaging/flatpak/build-identity.env
 
 # Local upstream checkout (junction/symlink)
 sillytavern-*
+tests/perf/out/

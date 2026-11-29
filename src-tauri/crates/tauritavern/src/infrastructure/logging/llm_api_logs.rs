@@ -1,12 +1,12 @@
+mod chat_completion_repository;
 mod files;
-mod readable;
-mod repository;
+mod recording;
 mod store;
+mod text_completion_repository;
 mod types;
 
-pub use repository::LoggingChatCompletionRepository;
+pub use chat_completion_repository::LoggingChatCompletionRepository;
 pub use store::LlmApiLogStore;
-#[allow(unused_imports)]
-pub use types::{LlmApiLogEntryPreview, LlmApiLogEntryRaw, LlmApiLogIndexEntry, LlmApiRawKind};
+pub use text_completion_repository::LoggingTextCompletionRepository;
 
 pub const LLM_API_LOG_EVENT: &str = "tauritavern-llm-api-log";

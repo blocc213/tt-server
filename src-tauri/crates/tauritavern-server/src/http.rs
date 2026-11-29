@@ -147,7 +147,9 @@ async fn logout(State(state): State<SharedState>, request: Request) -> Response 
         state.auth.logout(token);
         state.browser_resources.close_session(token);
     }
-    if state.auth.is_open() { state.browser_resources.close_session("open"); }
+    if state.auth.is_open() {
+        state.browser_resources.close_session("open");
+    }
 
     let mut response = Json(json!({ "ok": true })).into_response();
     if let Ok(cookie) = HeaderValue::from_str(&format!("{SESSION_COOKIE}=; Path=/; Max-Age=0")) {
@@ -161,14 +163,33 @@ async fn require_session(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let token = request.headers().get(header::COOKIE).and_then(|value|value.to_str().ok())
-        .and_then(session_token_from_cookies).map(str::to_owned);
-    if state.auth.is_open() || token.as_deref().is_some_and(|token|state.auth.is_valid_session(token)) {
-        let client = request.headers().get("x-tauritavern-client-id").and_then(|v|v.to_str().ok()).unwrap_or("legacy");
-        if client.len() > 128 || !client.bytes().all(|c|c.is_ascii_alphanumeric() || c==b'-' || c==b'_') {
+    let token = request
+        .headers()
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(session_token_from_cookies)
+        .map(str::to_owned);
+    if state.auth.is_open()
+        || token
+            .as_deref()
+            .is_some_and(|token| state.auth.is_valid_session(token))
+    {
+        let client = request
+            .headers()
+            .get("x-tauritavern-client-id")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("legacy");
+        if client.len() > 128
+            || !client
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        {
             return ServerError::BadRequest("Invalid browser client id".into()).into_response();
         }
-        let owner = crate::browser_resources::RequestOwner(format!("{}:{client}",token.as_deref().unwrap_or("open")));
+        let owner = crate::browser_resources::RequestOwner(format!(
+            "{}:{client}",
+            token.as_deref().unwrap_or("open")
+        ));
         request.extensions_mut().insert(owner);
         return next.run(request).await;
     }
@@ -218,7 +239,6 @@ async fn rpc_raw(
     crate::rpc_bytes::raw(&state, &owner.0, &command, &headers, &body).await
 }
 
-
 async fn rpc(
     State(state): State<SharedState>,
     axum::extract::Path(command): axum::extract::Path<String>,
@@ -226,8 +246,12 @@ async fn rpc(
     body: Option<Json<Value>>,
 ) -> Result<Response, ServerError> {
     let args = body.map(|Json(value)| value).unwrap_or(Value::Null);
-    if let Some(result) = crate::rpc_bytes::dispatch(&state, &owner.0, &command, &args).await { return result; }
-    if let Some(result) = crate::rpc_services::dispatch(&state, &command, args.clone()).await { return result.map(|value|Json(value).into_response()); }
+    if let Some(result) = crate::rpc_bytes::dispatch(&state, &owner.0, &command, &args).await {
+        return result;
+    }
+    if let Some(result) = crate::rpc_services::dispatch(&state, &command, args.clone()).await {
+        return result.map(|value| Json(value).into_response());
+    }
 
     match crate::rpc::dispatch(&state, &command, args).await {
         Some(result) => Ok(Json(result?).into_response()),
@@ -275,14 +299,16 @@ mod tests {
     fn body_limit_admits_character_cards_and_chat_chunks() {
         const CHAT_JSONL_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
-        assert!(
-            super::MAX_REQUEST_BODY_BYTES > CHAT_JSONL_CHUNK_BYTES,
-            "a single chat JSONL chunk must fit in one request"
-        );
-        assert!(
-            super::MAX_REQUEST_BODY_BYTES >= 64 * 1024 * 1024,
-            "character card PNGs reach tens of megabytes"
-        );
+        const {
+            assert!(
+                super::MAX_REQUEST_BODY_BYTES > CHAT_JSONL_CHUNK_BYTES,
+                "a single chat JSONL chunk must fit in one request"
+            );
+            assert!(
+                super::MAX_REQUEST_BODY_BYTES >= 64 * 1024 * 1024,
+                "character card PNGs reach tens of megabytes"
+            );
+        }
     }
 
     /// Sends `len` bytes of JSON-ish body and returns the HTTP status code.

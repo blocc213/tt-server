@@ -2,7 +2,7 @@
 //!
 //! `HostResourceService` already owns the SillyTavern URL contract for avatars,
 //! backgrounds, thumbnails, user files/CSS, and third-party extension assets.
-//! The server adapts its `http::Response<Vec<u8>>` to Axum and then falls back to
+//! The server adapts its byte responses to Axum and then falls back to
 //! the checked-in frontend tree. A missing resource is a true 404 -- never
 //! `index.html` masquerading as an image or script.
 
@@ -12,12 +12,14 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
 use http::{StatusCode, Uri};
-use tt_application::services::host_resource_service::HostResourceDeliveryCapabilities;
+use tt_application::services::host_resource_service::{
+    HostResourceDeliveryCapabilities, HostResourceResponse, HostResourceResponseBody,
+};
 
 use crate::state::SharedState;
 
-const HTTP_DELIVERY: HostResourceDeliveryCapabilities =
-    HostResourceDeliveryCapabilities::new(true, false);
+/// Bodies arrive whole: the server never opts in to streamed host resource bodies.
+const HTTP_DELIVERY: HostResourceDeliveryCapabilities = HostResourceDeliveryCapabilities::new(true);
 
 pub async fn serve(State(state): State<SharedState>, request: Request) -> Response {
     let path = request.uri().path();
@@ -47,8 +49,11 @@ fn to_host_request(request: &Request) -> http::Request<Vec<u8>> {
     builder.body(Vec::new()).unwrap_or_default()
 }
 
-fn vec_response(response: http::Response<Vec<u8>>) -> Response {
+fn vec_response(response: HostResourceResponse) -> Response {
     let (parts, body) = response.into_parts();
+    let HostResourceResponseBody::Bytes(body) = body else {
+        unreachable!("HTTP_DELIVERY does not stream bodies")
+    };
     Response::from_parts(parts, Body::from(body))
 }
 

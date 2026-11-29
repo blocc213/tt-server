@@ -24,6 +24,7 @@ use tt_adapter_storage_core::DataDirectory;
 use tt_application::services::character_service::CharacterService;
 use tt_application::services::chat_history_coordinator::ChatHistoryCoordinator;
 use tt_application::services::chat_service::ChatService;
+use tt_application::services::data_change_reconciler::DataChangeReconciler;
 use tt_application::services::group_chat_service::GroupChatService;
 use tt_application::services::group_service::GroupService;
 use tt_application::services::secret_service::SecretService;
@@ -33,7 +34,6 @@ use tt_ports::data_archive::{
     DataArchiveFileGateway, DataRootInitializer, ExportArchiveExecutionRequest,
     ImportArchiveExecutionRequest, UserBackupArchiveExecutionRequest, UserBackupArchiveTarget,
 };
-use tt_application::services::data_change_reconciler::DataChangeReconciler;
 
 use crate::error::ServerError;
 use crate::state::SharedState;
@@ -61,7 +61,11 @@ pub async fn user_backup(
 
     // One-shot artifact: dispose of it as soon as it is open.
     let file = open_archive(Path::new(&backup.archive_path)).await;
-    if let Err(error) = state.services.archive_files.cleanup_export(Path::new(&backup.archive_path)) {
+    if let Err(error) = state
+        .services
+        .archive_files
+        .cleanup_export(Path::new(&backup.archive_path))
+    {
         tracing::warn!(%error, "Failed to clean up user backup archive");
     }
     zip_attachment(file?, &backup.file_name).await
@@ -82,7 +86,11 @@ pub async fn export_download(
     let service = &state.services.data_archive_service;
     let artifact = service.claim_export_artifact(&query.id)?;
     let file = open_archive(&artifact.archive_path).await;
-    if let Err(error) = state.services.archive_files.cleanup_export(&artifact.archive_path) {
+    if let Err(error) = state
+        .services
+        .archive_files
+        .cleanup_export(&artifact.archive_path)
+    {
         tracing::warn!(%error, "Failed to clean up delivered export archive");
     }
     service.finish_export_delivery(&query.id)?;
@@ -253,7 +261,9 @@ impl DataArchiveFileGateway for ServerDataArchiveFiles {
 
     fn cleanup_export(&self, archive_path: &Path) -> Result<(), DomainError> {
         if archive_path.parent() != Some(self.exports_root.as_path()) {
-            return Err(DomainError::InvalidData("Archive path is outside export staging".into()));
+            return Err(DomainError::InvalidData(
+                "Archive path is outside export staging".into(),
+            ));
         }
         fs::remove_file(archive_path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -269,7 +279,6 @@ impl DataArchiveFileGateway for ServerDataArchiveFiles {
             }
         })
     }
-
 }
 
 /// One plain path component naming a real user directory inside the data root.

@@ -7,8 +7,6 @@ mod archive;
 mod auth;
 mod background;
 mod browser_resources;
-mod rpc_bytes;
-mod rpc_services;
 mod chat;
 mod composition;
 mod config;
@@ -16,11 +14,14 @@ mod dev_logs;
 mod error;
 mod generate;
 mod http;
+mod import_sources;
 mod llm_logging;
 mod product;
 mod resource;
 mod resources;
 mod rpc;
+mod rpc_bytes;
+mod rpc_services;
 mod state;
 mod upload;
 
@@ -60,7 +61,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Startup settings come from the same file the app uses, so a data root can
     // move between the app and the server without reconfiguration.
-    let settings = load_tauritavern_settings_blocking(&args.data_dir.join("default-user"), &Default::default())?;
+    let settings = load_tauritavern_settings_blocking(
+        &args.data_dir.join("default-user"),
+        &Default::default(),
+    )?;
     settings
         .chat_backups
         .validate()

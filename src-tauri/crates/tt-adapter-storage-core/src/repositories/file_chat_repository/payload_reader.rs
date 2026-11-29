@@ -75,7 +75,10 @@ impl OpenedChatFile {
         Ok(())
     }
 
-    pub(super) async fn version(self: &Arc<Self>) -> Result<tt_ports::repositories::chat_commit_repository::ChatPayloadVersion, DomainError> {
+    pub(super) async fn version(
+        self: &Arc<Self>,
+    ) -> Result<tt_ports::repositories::chat_commit_repository::ChatPayloadVersion, DomainError>
+    {
         let source = self.clone();
         tokio::task::spawn_blocking(move || {
             use sha2::{Digest, Sha256};
@@ -85,15 +88,21 @@ impl OpenedChatFile {
             let mut buffer = [0u8; 65536];
             loop {
                 let count = reader.read(&mut buffer).map_err(io_error)?;
-                if count == 0 { break; }
+                if count == 0 {
+                    break;
+                }
                 hasher.update(&buffer[..count]);
             }
             source.check_unchanged().map_err(io_error)?;
-            Ok(tt_ports::repositories::chat_commit_repository::ChatPayloadVersion {
-                byte_len: source.size,
-                sha256_hex: super::chat_commit::sha256_hex(hasher.finalize().as_slice()),
-            })
-        }).await.map_err(read_error)?
+            Ok(
+                tt_ports::repositories::chat_commit_repository::ChatPayloadVersion {
+                    byte_len: source.size,
+                    sha256_hex: super::chat_commit::sha256_hex(hasher.finalize().as_slice()),
+                },
+            )
+        })
+        .await
+        .map_err(read_error)?
     }
 
     pub(super) fn full_range(self: &Arc<Self>) -> SourceRange {
@@ -185,6 +194,12 @@ impl<R: Read> Records<R> {
             }));
         }
     }
+}
+
+pub(super) async fn open_jsonl(path: &Path) -> Result<Box<dyn ByteReader>, DomainError> {
+    Ok(blocking_reader(
+        OpenedChatFile::open(path).await?.full_range(),
+    ))
 }
 
 pub(super) async fn open_json_array(path: &Path) -> Result<Box<dyn ByteReader>, DomainError> {

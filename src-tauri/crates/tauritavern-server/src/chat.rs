@@ -15,8 +15,8 @@ use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tt_application::dto::chat_history_dto::{ChatHistoryLocator, CurrentCommitReason};
-use tt_ports::repositories::chat_commit_repository::{ChatCommitOperation,
-    ChatPayloadPrecondition, ChatPayloadVersion,
+use tt_ports::repositories::chat_commit_repository::{
+    ChatCommitOperation, ChatPayloadPrecondition, ChatPayloadVersion,
 };
 
 use crate::error::ServerError;
@@ -268,7 +268,16 @@ async fn commit_payload(
     }
 
     let commit = state.services.chat_commit_service.clone();
-    let session = commit.begin_with_precondition(locator, ChatCommitOperation::Payload { force: false, cold_source: None }, precondition).await?;
+    let session = commit
+        .begin_with_precondition(
+            locator,
+            ChatCommitOperation::Payload {
+                force: false,
+                cold_source: None,
+            },
+            precondition,
+        )
+        .await?;
     let mut bytes = Vec::new();
     for (index, entry) in chat.iter().enumerate() {
         if index > 0 {
@@ -302,11 +311,9 @@ async fn commit_payload(
             let server_error = ServerError::from(error);
             if server_error.is_integrity_conflict() {
                 // Preserve the upstream error key while HTTP uses 409 for stale writes.
-                return Ok((
-                    StatusCode::CONFLICT,
-                    Json(json!({ "error": "integrity" })),
-                )
-                    .into_response());
+                return Ok(
+                    (StatusCode::CONFLICT, Json(json!({ "error": "integrity" }))).into_response(),
+                );
             }
             Err(server_error)
         }

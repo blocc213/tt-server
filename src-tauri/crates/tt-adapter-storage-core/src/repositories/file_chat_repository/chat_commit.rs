@@ -10,8 +10,8 @@ use tokio::fs;
 use tt_contracts::byte_commit::CommitBegin;
 use tt_domain::errors::DomainError;
 use tt_ports::repositories::chat_commit_repository::{
-    ChatCommitOperation, ChatCommitRepository, ChatCommitTarget, ChatSwipeSource,
-    ColdSwipeCommitSource, ChatPayloadPrecondition, ChatPayloadVersion, CommittedChat,
+    ChatCommitOperation, ChatCommitRepository, ChatCommitTarget, ChatPayloadPrecondition,
+    ChatPayloadVersion, ChatSwipeSource, ColdSwipeCommitSource, CommittedChat,
 };
 
 use super::integrity::verify_integrity_match;
@@ -96,6 +96,7 @@ impl FileChatRepository {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn commit_payload_stage(
         &self,
         target_path: &Path,
@@ -179,6 +180,14 @@ impl FileChatRepository {
 
 #[async_trait]
 impl ChatCommitRepository for FileChatRepository {
+    async fn open_payload_jsonl(
+        &self,
+        target: ChatCommitTarget,
+    ) -> Result<Box<dyn tt_ports::byte_reader::ByteReader>, DomainError> {
+        let path = self.resolve_chat_commit_target(&target).await?;
+        super::payload_reader::open_jsonl(&path).await
+    }
+
     async fn open_payload_json(
         &self,
         target: ChatCommitTarget,
@@ -195,7 +204,16 @@ impl ChatCommitRepository for FileChatRepository {
         super::cold_swipes::FileSwipeSource::open(&path).await
     }
 
-    async fn open_payload_json_versioned(&self, target: ChatCommitTarget) -> Result<(Box<dyn tt_ports::byte_reader::ByteReader>, ChatPayloadVersion), DomainError> {
+    async fn open_payload_json_versioned(
+        &self,
+        target: ChatCommitTarget,
+    ) -> Result<
+        (
+            Box<dyn tt_ports::byte_reader::ByteReader>,
+            ChatPayloadVersion,
+        ),
+        DomainError,
+    > {
         let path = self.resolve_chat_commit_target(&target).await?;
         let _guard = self.acquire_payload_snapshot_lock(&path).await;
         let source = super::payload_reader::OpenedChatFile::open(&path).await?;
@@ -203,7 +221,10 @@ impl ChatCommitRepository for FileChatRepository {
         Ok((super::payload_reader::json_array(source), version))
     }
 
-    async fn open_swipe_source_versioned(&self, target: ChatCommitTarget) -> Result<(Arc<dyn ChatSwipeSource>, ChatPayloadVersion), DomainError> {
+    async fn open_swipe_source_versioned(
+        &self,
+        target: ChatCommitTarget,
+    ) -> Result<(Arc<dyn ChatSwipeSource>, ChatPayloadVersion), DomainError> {
         let path = self.resolve_chat_commit_target(&target).await?;
         let _guard = self.acquire_payload_snapshot_lock(&path).await;
         super::cold_swipes::FileSwipeSource::open_versioned(&path).await
@@ -312,8 +333,14 @@ impl ChatCommitRepository for FileChatRepository {
                     }
                     ChatCommitOperation::Metadata => {
                         drop(stage.file);
-                        self.commit_metadata_stage(&target_path, &stage_path, &publish_path, None, &precondition)
-                            .await?
+                        self.commit_metadata_stage(
+                            &target_path,
+                            &stage_path,
+                            &publish_path,
+                            None,
+                            &precondition,
+                        )
+                        .await?
                     }
                     ChatCommitOperation::MetadataExtension { namespace } => {
                         drop(stage.file);
@@ -339,38 +366,65 @@ impl ChatCommitRepository for FileChatRepository {
 }
 
 /// Read actual bytes, not the backup signature cache: external edits must invalidate CAS.
-pub(super) fn read_payload_version_blocking(path: &Path) -> Result<Option<ChatPayloadVersion>, DomainError> {
+pub(super) fn read_payload_version_blocking(
+    path: &Path,
+) -> Result<Option<ChatPayloadVersion>, DomainError> {
     use std::io::Read;
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(DomainError::InternalError(format!("Failed to open chat revision: {error}"))),
+        Err(error) => {
+            return Err(DomainError::InternalError(format!(
+                "Failed to open chat revision: {error}"
+            )));
+        }
     };
     let mut hasher = Sha256::new();
     let mut byte_len = 0;
     let mut buffer = [0u8; 65536];
     loop {
-        let count = file.read(&mut buffer).map_err(|error| DomainError::InternalError(format!("Failed to read chat revision: {error}")))?;
-        if count == 0 { break; }
+        let count = file.read(&mut buffer).map_err(|error| {
+            DomainError::InternalError(format!("Failed to read chat revision: {error}"))
+        })?;
+        if count == 0 {
+            break;
+        }
         byte_len += count as u64;
         hasher.update(&buffer[..count]);
     }
-    Ok(Some(ChatPayloadVersion { byte_len, sha256_hex: sha256_hex(hasher.finalize().as_slice()) }))
+    Ok(Some(ChatPayloadVersion {
+        byte_len,
+        sha256_hex: sha256_hex(hasher.finalize().as_slice()),
+    }))
 }
 
 async fn read_payload_version(path: &Path) -> Result<Option<ChatPayloadVersion>, DomainError> {
     let path = path.to_owned();
-    tokio::task::spawn_blocking(move || read_payload_version_blocking(&path)).await
-        .map_err(|error| DomainError::InternalError(format!("Chat revision task failed: {error}")))?
+    tokio::task::spawn_blocking(move || read_payload_version_blocking(&path))
+        .await
+        .map_err(|error| {
+            DomainError::InternalError(format!("Chat revision task failed: {error}"))
+        })?
 }
 
-pub(super) async fn check_precondition(path: &Path, precondition: &ChatPayloadPrecondition) -> Result<(), DomainError> {
+pub(super) async fn check_precondition(
+    path: &Path,
+    precondition: &ChatPayloadPrecondition,
+) -> Result<(), DomainError> {
     let matches = match precondition {
         ChatPayloadPrecondition::IntegritySlug | ChatPayloadPrecondition::Overwrite => true,
         ChatPayloadPrecondition::MustNotExist => read_payload_version(path).await?.is_none(),
-        ChatPayloadPrecondition::MatchesVersion(expected) => read_payload_version(path).await?.as_ref() == Some(expected),
+        ChatPayloadPrecondition::MatchesVersion(expected) => {
+            read_payload_version(path).await?.as_ref() == Some(expected)
+        }
     };
-    if matches { Ok(()) } else { Err(DomainError::Conflict("Chat changed since it was loaded; reload or explicitly overwrite".into())) }
+    if matches {
+        Ok(())
+    } else {
+        Err(DomainError::Conflict(
+            "Chat changed since it was loaded; reload or explicitly overwrite".into(),
+        ))
+    }
 }
 
 pub(super) fn sha256_hex(digest: &[u8]) -> String {

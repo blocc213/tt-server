@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::fs;
 
-use tt_ports::bundled_resource::BundledResourceStore;
 use tt_domain::errors::DomainError;
+use tt_ports::bundled_resource::BundledResourceStore;
 use tt_ports::repositories::content_repository::{
     ContentItem, ContentRepository, ContentScope, ContentType,
 };
@@ -241,7 +241,8 @@ impl FileContentRepository {
                 }
 
                 tracing::debug!("Copying {} to {:?}", resource_path, dest_path);
-                self.copy_resource_to_file(&resource_path, &dest_path).await?;
+                self.copy_resource_to_file(&resource_path, &dest_path)
+                    .await?;
             }
 
             content_log.push(item.filename.clone());
@@ -322,7 +323,8 @@ impl ContentRepository for FileContentRepository {
     }
 
     async fn get_content_index(&self) -> Result<Vec<ContentItem>, DomainError> {
-        let index_items: Vec<ContentIndexItem> = self.read_resource_json("default/content/index.json")?;
+        let index_items: Vec<ContentIndexItem> =
+            self.read_resource_json("default/content/index.json")?;
 
         // Convert to domain model
         let mut content_items = Vec::with_capacity(index_items.len());

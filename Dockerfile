@@ -15,6 +15,7 @@ RUN corepack enable && corepack prepare pnpm@11.22.0 --activate
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages ./packages
+COPY patches ./patches
 RUN pnpm install --frozen-lockfile
 
 COPY rspack.config.js tsconfig.host.json tsconfig.ui.json ./

@@ -83,8 +83,13 @@ impl ArchiveLayoutScan {
 
         let components = path_components(path);
         // Server endpoint consent belongs to this installation, never to a backup.
-        if components.iter().any(|component| component.eq_ignore_ascii_case(".server-security")) {
-            return Err(DomainError::InvalidData("Archives cannot import server security state".into()));
+        if components
+            .iter()
+            .any(|component| component.eq_ignore_ascii_case(".server-security"))
+        {
+            return Err(DomainError::InvalidData(
+                "Archives cannot import server security state".into(),
+            ));
         }
         if components.is_empty() {
             return Ok(());

@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use tt_application::services::chat_completion_service::ChatCompletionService;
+use tt_application::services::generation_runtime::GenerationRuntime;
 
 use crate::error::ServerError;
 use crate::state::SharedState;
@@ -81,7 +82,15 @@ pub async fn status(
     Json(payload): Json<Value>,
 ) -> Result<Json<Value>, ServerError> {
     let dto = serde_json::from_value(payload)?;
-    crate::rpc_services::ensure_endpoint(&state,state.services.chat_completion_service.resolve_status_user_endpoint(&dto)?).await?;
+    crate::rpc_services::ensure_endpoint(
+        &state,
+        state
+            .services
+            .chat_completion_service
+            .resolve_status_user_endpoint(&dto)?
+            .as_ref(),
+    )
+    .await?;
     Ok(Json(
         state
             .services
@@ -96,7 +105,10 @@ pub async fn generate(
     axum::Extension(owner): axum::Extension<crate::browser_resources::RequestOwner>,
     Json(mut request): Json<GenerateRequest>,
 ) -> Result<Response, ServerError> {
-    if let Some(id)=request.stream_id.as_mut() { validate_stream_id(id)?; *id=scoped_stream_id(&owner.0,id); }
+    if let Some(id) = request.stream_id.as_mut() {
+        validate_stream_id(id)?;
+        *id = scoped_stream_id(&owner.0, id);
+    }
     let payload = &request.payload;
     log_failed_request(generate_inner(state, &request).await, Some(payload))
 }
@@ -118,7 +130,15 @@ async fn generate_inner(
 ) -> Result<Response, ServerError> {
     let payload = &request.payload;
     let dto = serde::Deserialize::deserialize(payload)?;
-    crate::rpc_services::ensure_endpoint(&state,state.services.chat_completion_service.resolve_generate_user_endpoint(&dto)?).await?;
+    crate::rpc_services::ensure_endpoint(
+        &state,
+        state
+            .services
+            .chat_completion_service
+            .resolve_generate_user_endpoint(&dto)?
+            .as_ref(),
+    )
+    .await?;
 
     if request.background {
         let id = request.stream_id.clone().ok_or_else(|| {
@@ -132,6 +152,7 @@ async fn generate_inner(
             let dto = serde::Deserialize::deserialize(payload)?;
             spawn_background(
                 state.services.chat_completion_service.clone(),
+                state.services.generation_runtime.clone(),
                 id,
                 job.clone(),
                 dto,
@@ -153,9 +174,16 @@ async fn generate_inner(
             .unwrap_or_else(|| format!("request-{}", uuid_like()));
         validate_stream_id(&request_id)?;
 
-        let service = state.services.chat_completion_service.clone();
+        let registered = state
+            .services
+            .generation_runtime
+            .register_request(&request_id)?;
         let dto = serde::Deserialize::deserialize(payload)?;
-        let completion = service.generate_request(&request_id, dto).await;
+        let completion = state
+            .services
+            .chat_completion_service
+            .generate_request(registered, dto)
+            .await;
 
         return Ok(Json(completion?).into_response());
     }
@@ -167,6 +195,7 @@ async fn generate_inner(
     validate_stream_id(&stream_id)?;
 
     let service = state.services.chat_completion_service.clone();
+    let runtime = state.services.generation_runtime.clone();
     let dto = serde::Deserialize::deserialize(payload)?;
     let log_payload = tracing::enabled!(target: "tauritavern_server::llm", tracing::Level::INFO)
         .then(|| payload.clone());
@@ -175,24 +204,27 @@ async fn generate_inner(
 
     // Provider stream -> SSE frames. Ends on provider completion, provider
     // error, or cancellation.
-    let generation_service = service.clone();
+    let generation_runtime = runtime.clone();
     let generation_stream_id = stream_id.clone();
     tokio::spawn(async move {
-        let outcome = forward_stream(&generation_service, &generation_stream_id, |chunk| {
+        let outcome = forward_stream(&generation_runtime, &generation_stream_id, |chunk| {
             event_tx.send(Ok(Event::default().data(chunk))).is_ok()
-        }).await;
+        })
+        .await;
         if let Err(error) = log_failed_request(outcome, log_payload.as_ref()) {
-            let _ = event_tx.send(Ok(Event::default().data(json!({"error":{"message":error.to_string()}}).to_string())));
+            let _ =
+                event_tx.send(Ok(Event::default()
+                    .data(json!({"error":{"message":error.to_string()}}).to_string())));
             let _ = event_tx.send(Ok(Event::default().data("[DONE]")));
         }
-        generation_service.close_stream(&generation_stream_id).await;
+        generation_runtime.close_stream(&generation_stream_id).await;
     });
 
     // Dropping the response body means the browser is gone: tab closed, network
     // lost, or fetch aborted. Cancel upstream rather than keep paying for tokens
     // nobody will receive.
     let disconnect_guard = StreamDisconnectGuard {
-        service: service.clone(),
+        runtime,
         stream_id: stream_id.clone(),
     };
     let stream = DisconnectAware {
@@ -214,10 +246,10 @@ pub async fn cancel_stream(
     Json(mut request): Json<CancelRequest>,
 ) -> Result<Json<Value>, ServerError> {
     validate_stream_id(&request.stream_id)?;
-    request.stream_id=scoped_stream_id(&owner.0,&request.stream_id);
+    request.stream_id = scoped_stream_id(&owner.0, &request.stream_id);
     let cancelled = state
         .services
-        .chat_completion_service
+        .generation_runtime
         .close_stream(&request.stream_id)
         .await;
 
@@ -231,21 +263,23 @@ pub async fn cancel_generation(
     Json(mut request): Json<CancelRequest>,
 ) -> Result<Json<Value>, ServerError> {
     validate_stream_id(&request.stream_id)?;
-    request.stream_id=scoped_stream_id(&owner.0,&request.stream_id);
+    request.stream_id = scoped_stream_id(&owner.0, &request.stream_id);
     let cancelled = state
         .services
-        .chat_completion_service
-        .cancel_generation(&request.stream_id)
-        .await;
+        .generation_runtime
+        .cancel_request(&request.stream_id);
 
     tracing::info!(stream_id = %request.stream_id, cancelled, "Chat completion generation cancel requested");
     Ok(Json(json!({ "ok": true, "cancelled": cancelled })))
 }
 
 /// Re-attaches to a background generation after the browser lost its socket.
-pub async fn resume(axum::Extension(owner): axum::Extension<crate::browser_resources::RequestOwner>, Json(mut request): Json<ResumeRequest>) -> Result<Response, ServerError> {
+pub async fn resume(
+    axum::Extension(owner): axum::Extension<crate::browser_resources::RequestOwner>,
+    Json(mut request): Json<ResumeRequest>,
+) -> Result<Response, ServerError> {
     validate_stream_id(&request.stream_id)?;
-    request.stream_id=scoped_stream_id(&owner.0,&request.stream_id);
+    request.stream_id = scoped_stream_id(&owner.0, &request.stream_id);
     let job = match crate::background::get(&request.stream_id) {
         Some(job) => {
             tracing::info!(stream_id = %request.stream_id, from = request.from, "Background job resumed");
@@ -272,29 +306,48 @@ async fn background_response(job: &crate::background::Job, from: usize) -> Respo
 }
 
 async fn forward_stream(
-    service: &ChatCompletionService,
+    runtime: &GenerationRuntime,
     id: &str,
     mut send: impl FnMut(String) -> bool,
 ) -> Result<(), tt_application::errors::ApplicationError> {
-    use tt_application::dto::chat_completion_dto::{ChatCompletionStreamEventDto as EventDto, ChatCompletionStreamStatusDto as Status};
+    use tt_application::dto::generation_stream_dto::{
+        GenerationStreamEventDto as EventDto, GenerationStreamStatusDto as Status,
+    };
     let mut after = 0;
     loop {
-        let read = service.read_stream(id, after).await?;
+        let read = runtime.read_stream(id, after).await?;
         let mut terminal = false;
         for event in read.events {
             let (seq, data) = match event {
-                EventDto::Chunk {seq,data} => (seq,data),
-                EventDto::Done {seq} => {terminal=true;(seq,"[DONE]".into())},
-                EventDto::Error {seq,message,details} => {
-                    if !send(json!({"error":{"message":message,"details":details}}).to_string()) { return Ok(()); }
-                    terminal=true;(seq,"[DONE]".into())
+                EventDto::Chunk { seq, data } => (seq, data),
+                EventDto::Done { seq } => {
+                    terminal = true;
+                    (seq, "[DONE]".into())
+                }
+                EventDto::Error {
+                    seq,
+                    message,
+                    details,
+                } => {
+                    if !send(json!({"error":{"message":message,"details":details}}).to_string()) {
+                        return Ok(());
+                    }
+                    terminal = true;
+                    (seq, "[DONE]".into())
                 }
             };
-            after=seq;
-            if !send(data) { return Ok(()); }
+            after = seq;
+            if !send(data) {
+                return Ok(());
+            }
         }
-        if terminal { return Ok(()); }
-        if read.status != Status::Running { send("[DONE]".into()); return Ok(()); }
+        if terminal {
+            return Ok(());
+        }
+        if read.status != Status::Running {
+            send("[DONE]".into());
+            return Ok(());
+        }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
 }
@@ -303,6 +356,7 @@ async fn forward_stream(
 /// comes only from the existing cancel endpoints (the Stop button).
 fn spawn_background(
     service: Arc<ChatCompletionService>,
+    runtime: Arc<GenerationRuntime>,
     id: String,
     job: Arc<crate::background::Job>,
     dto: tt_application::dto::chat_completion_dto::ChatCompletionGenerateRequestDto,
@@ -313,8 +367,13 @@ fn spawn_background(
         let outcome_str = if job.stream {
             let outcome = async {
                 service.start_stream(id.clone(), dto).await?;
-                forward_stream(&service, &id, |chunk| { job.push(chunk); true }).await
-            }.await;
+                forward_stream(&runtime, &id, |chunk| {
+                    job.push(chunk);
+                    true
+                })
+                .await
+            }
+            .await;
             let status = match log_failed_request(outcome, log_payload.as_ref()) {
                 Ok(()) => "ok",
                 Err(error) => {
@@ -324,13 +383,14 @@ fn spawn_background(
                     "error"
                 }
             };
-            service.close_stream(&id).await;
+            runtime.close_stream(&id).await;
             status
         } else {
-            let (body, status) = match log_failed_request(
-                service.generate_request(&id, dto).await,
-                log_payload.as_ref(),
-            ) {
+            let outcome = match runtime.register_request(&id) {
+                Ok(registered) => service.generate_request(registered, dto).await,
+                Err(error) => Err(error),
+            };
+            let (body, status) = match log_failed_request(outcome, log_payload.as_ref()) {
                 Ok(value) => (value, "ok"),
                 Err(error) => (
                     json!({ "error": { "message": error.to_string() } }),
@@ -361,16 +421,16 @@ fn spawn_background(
 /// (`src/endpoints/backends/chat-completions.js:226`). Cancelling an already
 /// finished stream is a no-op, so the normal completion path is unaffected.
 struct StreamDisconnectGuard {
-    service: Arc<ChatCompletionService>,
+    runtime: Arc<GenerationRuntime>,
     stream_id: String,
 }
 
 impl Drop for StreamDisconnectGuard {
     fn drop(&mut self) {
-        let service = self.service.clone();
+        let runtime = self.runtime.clone();
         let stream_id = std::mem::take(&mut self.stream_id);
         tokio::spawn(async move {
-            if service.close_stream(&stream_id).await {
+            if runtime.close_stream(&stream_id).await {
                 tracing::info!(
                     stream_id = stream_id.as_str(),
                     "Client disconnected; cancelled the upstream chat completion stream"
@@ -406,6 +466,16 @@ fn uuid_like() -> String {
     hex::encode(bytes)
 }
 
+fn scoped_stream_id(owner: &str, id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let session = owner.split_once(':').map_or(owner, |(session, _)| session);
+    let mut hash = Sha256::new();
+    hash.update(session.as_bytes());
+    hash.update([0]);
+    hash.update(id.as_bytes());
+    hex::encode(hash.finalize())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,10 +494,4 @@ mod tests {
         assert!(!wants_stream(&json!({ "stream": false })));
         assert!(!wants_stream(&json!({})));
     }
-}
-
-fn scoped_stream_id(owner:&str,id:&str)->String {
-    use sha2::{Digest,Sha256};
-    let session=owner.split_once(':').map_or(owner,|(session,_)|session);
-    let mut hash=Sha256::new();hash.update(session.as_bytes());hash.update([0]);hash.update(id.as_bytes());hex::encode(hash.finalize())
 }

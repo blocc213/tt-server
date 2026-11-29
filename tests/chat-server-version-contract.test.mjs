@@ -14,8 +14,7 @@ test('HTTP host preserves raw options, loaded-byte CAS, resource ownership and c
     globalThis.window = {};
     globalThis.__TAURITAVERN_HOST__ = { platform: 'browser', kind: 'server' };
     Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto });
-    const source = await readFile(new URL('../src/tauri-bridge.js', import.meta.url), 'utf8');
-    const bridge = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}#${Math.random()}`);
+    const bridge = await import(`../src/tauri-bridge.js?${Math.random()}`);
     const target = { kind: 'character', characterId: 'alice', fileName: 'story' };
     const version = { byte_len: 100, sha256: 'a'.repeat(64) };
     const nextVersion = { byte_len: 120, sha256: 'b'.repeat(64) };
@@ -84,8 +83,7 @@ test('new server chat uses MustNotExist and pagehide closes page resources', asy
         requests.push({ url, options, body: JSON.parse(options.body) });
         return Response.json(url.includes('open_') ? 42 : { sessionId: 'new', maxFrameBytes: 4096 });
     };
-    const source = await readFile(new URL('../src/tauri-bridge.js', import.meta.url), 'utf8');
-    const bridge = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}#${Math.random()}`);
+    const bridge = await import(`../src/tauri-bridge.js?${Math.random()}`);
     await bridge.invoke('begin_chat_commit', { target: { kind: 'group', chatId: 'new' }, operation: { kind: 'payload', force: false } });
     assert.equal(requests[0].body.isNew, true);
     assert.equal(requests[0].body.version, null);
