@@ -10,6 +10,8 @@
 - 新增服务器命令：Text Completion（status/props/generate/stream/encode/Ollama 与 TabbyAPI 下载）、AI Horde、CORS 代理（`/rpc-raw/send_cors_proxy_request`）、`count_text_tokens`、`list_world_info`、OpenRouter 提供方/授权码交换、请求预览、LLM 日志结构化视图、`stage_content_from_url`/`open_staged_file`。
 - LLM 交换的可读视图从桌面日志模块移入 `tt-adapter-provider-http::llm_exchange_view`，桌面日志、请求预览与服务器 `/llmlog` 共用同一投影。
 - 原生专属命令不暴露：抽屉栏、系统分享 staging、目录选择、Agent 实时投影（`open/stream_agent_run_live_projection`，前端在服务器模式下明确报不可用）。
+- 浏览器启动时跳过仅用于原生应用崩溃恢复的安全模式提示，启动失败对话框不提供进入安全模式的入口；服务器不暴露相关 RPC。
+- 浏览器启动数据包含由共享宿主策略和后端类型定义生成的聊天补全来源与文本补全类型列表，与原生应用使用同一契约。
 
 ## 2.4 升级
 

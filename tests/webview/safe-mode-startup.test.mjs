@@ -1,5 +1,6 @@
 import { expect, onTestFinished, test } from '@rstest/core';
 import { createFrontend } from '../helpers/frontend.mjs';
+import { HOSTS } from '../helpers/host-identity.mjs';
 
 /** Serves `prompts` to successive prompt reads until one is answered, and records the answers. */
 function stubSafeMode(window, prompts) {
@@ -53,6 +54,20 @@ async function startApp({ window, fixture, load, startHost }) {
     };
 }
 
+test('the server host skips native safe mode and only offers browser recovery actions', async () => {
+    const { window, load, close } = await createFrontend({ identity: HOSTS.server });
+    onTestFinished(close);
+    window.fetch = async url => { throw new Error(`Unexpected server request: ${url}`); };
+    const { settleSafeModePrompt } = await load('scripts/tauri/startup/safe-mode.js');
+    const { showStartupFailure } = await load('scripts/tauri/startup/startup-status-overlay.js');
+
+    await settleSafeModePrompt();
+    showStartupFailure(new Error('Startup failed'));
+
+    const dialog = window.document.getElementById('tt-startup-failure').shadowRoot;
+    expect(Array.from(dialog.querySelectorAll('button'), button => button.name)).toEqual(['copy', 'reload']);
+});
+
 test('the safe mode offer comes before the backend is ready, and a normal start goes on', async () => {
     const frontend = await createFrontend();
     const { window, close } = frontend;
@@ -99,7 +114,7 @@ test('after a rescue, settings and user styles wait for the safe mode report', a
 });
 
 test('the safe mode offer enters safe mode after ten visible seconds', async () => {
-    const { window, load } = await createFrontend();
+    const { window, load, close } = await createFrontend();
     onTestFinished(close);
     const answers = stubSafeMode(window, [{ kind: 'offer' }]);
     const { settleSafeModePrompt } = (await load('scripts/tauri/startup/safe-mode.js'));

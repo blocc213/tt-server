@@ -1,4 +1,4 @@
-import { invoke } from '../../../tauri-bridge.js';
+import { invoke, isServerEnv } from '../../../tauri-bridge.js';
 import { t } from '../../i18n.js';
 import { extractErrorText } from '../../util/command-error-utils.js';
 import { openStartupDialog } from './startup-dialog.js';
@@ -11,6 +11,7 @@ const OFFER_SECONDS = 10;
  * the next launch performs safe mode.
  */
 export async function settleSafeModePrompt() {
+    if (isServerEnv()) return;
     const prompt = await invoke('get_safe_mode_prompt');
     if (!prompt) return;
     const ask = prompt.kind === 'offer' ? offer : prompt.kind === 'report' ? report : null;

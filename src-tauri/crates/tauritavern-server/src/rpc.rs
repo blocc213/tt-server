@@ -18,6 +18,8 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use tt_application::dto::agent_dto;
+use tt_application::dto::bootstrap_dto::BootstrapMetadataDto;
+use tt_application::dto::group_dto::GroupDto;
 use tt_application::dto::llm_connection_dto::{LlmConnectionIdDto, SaveLlmConnectionDto};
 use tt_application::services::agent_workspace_lifecycle_service::AgentChatWorkspaceTarget;
 use tt_ports::repositories::agent_workspace_lifecycle_repository::AgentPersistentStatePruneRequest;
@@ -2077,16 +2079,63 @@ async fn bootstrap_metadata(state: &Arc<AppState>) -> Handled {
         async { Ok::<_, ServerError>(services.avatar_service.get_avatars().await?) },
         async { Ok::<_, ServerError>(services.secret_service.read_secret_state().await?) },
     )?;
-    ok(
-        json!({"ios_policy": services.ios_policy, "characters": characters,
-        "groups": groups.into_iter().map(tt_application::dto::group_dto::GroupDto::from).collect::<Vec<_>>(),
-        "avatars": avatars, "secret_state": secret_state}),
-    )
+    ok(BootstrapMetadataDto::new(
+        &services.ios_policy,
+        characters,
+        groups.into_iter().map(GroupDto::from).collect(),
+        avatars,
+        secret_state,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn bootstrap_exposes_provider_choices_for_browser_startup() {
+        let root = std::env::temp_dir().join(format!("tt-bootstrap-{}", rand::random::<u64>()));
+        let services = crate::composition::build(
+            &root,
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."),
+            Default::default(),
+            crate::product::USER_AGENT,
+        )
+        .await
+        .expect("build isolated server services");
+        let state = Arc::new(AppState {
+            services,
+            auth: crate::auth::Auth::new(None),
+            frontend_dir: root.join("frontend"),
+            csrf_token: "test".into(),
+            upload_staging: Arc::new(crate::upload::UploadStaging::new(&root)),
+            browser_resources: Default::default(),
+            templates: Default::default(),
+        });
+        let payload = dispatch(&state, "get_bootstrap_metadata", Value::Null)
+            .await
+            .expect("bootstrap command exposed")
+            .expect("load bootstrap metadata");
+        drop(state);
+        tokio::fs::remove_dir_all(root)
+            .await
+            .expect("remove test data");
+
+        let metadata: BootstrapMetadataDto =
+            serde_json::from_value(payload).expect("shared bootstrap response");
+        assert!(
+            metadata
+                .available_chat_completion_sources
+                .iter()
+                .any(|key| key == "openai")
+        );
+        assert!(
+            metadata
+                .available_text_completion_types
+                .iter()
+                .any(|key| key == "ooba")
+        );
+    }
 
     async fn save_world(state: &Arc<AppState>, name: &str, data: Value) {
         let begin = state

@@ -1,4 +1,4 @@
-import { writeClipboardText } from '../../../tauri-bridge.js';
+import { isServerEnv, writeClipboardText } from '../../../tauri-bridge.js';
 import { t } from '../../i18n.js';
 import { extractErrorText } from '../../util/command-error-utils.js';
 import { requestSafeMode } from './safe-mode.js';
@@ -56,12 +56,15 @@ export function showStartupFailure(error) {
         .filter(Boolean).join('\n');
 
     const dialog = openStartupDialog(FAILURE_ID);
+    const server = isServerEnv();
     const content = {
         title: t`TauriTavern could not start`,
-        description: [
-            t`Try reloading first. If it still won't start, enter safe mode, or copy the details below to report the problem.`,
-            t`If next time even this message doesn't appear, fully quit and reopen TauriTavern 5 times within 3 minutes to enter safe mode.`,
-        ].join('\n\n'),
+        description: server
+            ? t`Try reloading first. If it still won't start, copy the details below to report the problem.`
+            : [
+                t`Try reloading first. If it still won't start, enter safe mode, or copy the details below to report the problem.`,
+                t`If next time even this message doesn't appear, fully quit and reopen TauriTavern 5 times within 3 minutes to enter safe mode.`,
+            ].join('\n\n'),
         details,
         actions: [
             {
@@ -72,7 +75,7 @@ export function showStartupFailure(error) {
                     button.textContent = t`Copied!`;
                 },
             },
-            { name: 'safe-mode', label: t`Enter safe mode`, run: () => requestSafeMode(dialog, content) },
+            ...(!server ? [{ name: 'safe-mode', label: t`Enter safe mode`, run: () => requestSafeMode(dialog, content) }] : []),
             { name: 'reload', label: t`Reload`, run: () => location.reload() },
         ],
     };
