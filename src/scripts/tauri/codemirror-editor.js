@@ -31,6 +31,7 @@ const mountedEditors = new WeakMap();
  * Chromium hosts keep the editor in a shadow root: Blink re-checks every :has() anchor around it on each keystroke.
  * WebKit hosts keep it in the page: an edit there that replaces a selection reaching the last line pulls page
  * content into the editor.
+ * The browser server host keeps it in the page too: its engine is unknown, and the page works on every engine.
  */
 function isolatesEditor() {
     const platform = hostPlatform();
@@ -42,6 +43,7 @@ function isolatesEditor() {
         case 'macos':
         case 'ios':
         case 'linux':
+        case 'browser':
             return false;
         default:
             throw new Error(`Unsupported host platform: ${platform}`);
