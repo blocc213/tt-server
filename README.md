@@ -299,6 +299,14 @@ tar -C "${TAURITAVERN_DATA_DIR:-./docker-data}" \
 `restart: unless-stopped` 会在 Docker/服务器重启后自动恢复容器。删除或重建容器不会删除宿主机 `TAURITAVERN_DATA_DIR`；不要使用会主动删除该目录的清理命令。
 默认只监听 `127.0.0.1`。建议由 Caddy/Nginx 提供 HTTPS；如果直接使用 `--host 0.0.0.0`，服务器会要求设置 `--password`（也可通过 `TAURITAVERN_PASSWORD` 提供）。不要把 App 的数据目录直接用于首次调试；验证完成后再复制真实数据。
 
+#### 发布 GHCR 多架构镜像（维护者）
+
+在 `tt-server` 的 GHCR 包页面，进入 **Package settings → Manage Actions access → Add repository**，添加 `blocc213/tt-server` 并将权限设为 **Write**。保留现有包可见性；工作流使用内置 `GITHUB_TOKEN`，不需要额外令牌。
+
+工作流进入 `main` 后，在仓库打开 **Actions → Publish Server Image → Run workflow**，分支选 `main`，`tag` 填 `v2.5.0-server`，勾选 **Also publish latest**（`update_latest`），然后点击 **Run workflow**。这会从现有 Git 标签构建 `linux/amd64` 和 `linux/arm64`，发布 `ghcr.io/blocc213/tt-server:2.5.0` 和 `:latest`，无需重打 Git 标签。以后补发旧版本时不要勾选此项。
+
+以后推送新的稳定服务端 Git 标签（格式 `vX.Y.Z-server`）会自动发布对应的 `X.Y.Z` 和 `latest` 镜像标签；两个架构都通过启动检查后才会更新这两个标签。
+
 **Tauri Pilot（AI Agent 界面调试）**
 
 项目已接入 [Tauri Pilot](https://github.com/mpiton/tauri-pilot) 的开发专用插件与权限。它让 AI Agent 通过可访问性快照检查和操作桌面端、Android 与 iOS 模拟器中的 WebView；普通开发与发行命令不会启用这项能力。
