@@ -47,6 +47,14 @@ pub struct TextTokenCountRequestDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TextTokenCountBatchRequestDto {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub texts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TextTokenCountResponseDto {
     pub count: usize,
     /// See [`OpenAiTokenCountBatchResponseDto::fallback`].

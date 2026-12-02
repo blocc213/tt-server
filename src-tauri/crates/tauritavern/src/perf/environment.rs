@@ -74,6 +74,7 @@ pub(super) fn mock_app(
             c::agent_commands::list_agent_tools,
             c::world_info_commands::get_world_info,
             c::tokenizer_commands::count_openai_tokens_batch,
+            c::tokenizer_commands::count_text_tokens_batch,
             c::avatar_commands::get_personas,
             c::quick_reply_commands::save_quick_reply_set,
             c::settings_commands::begin_settings_commit,

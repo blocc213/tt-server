@@ -5,7 +5,8 @@ use crate::dto::tokenization_dto::{
     DecodeTokensRequestDto, DecodeTokensResponseDto, EncodeTokensRequestDto,
     EncodeTokensResponseDto, LogitBiasEntryDto, OpenAiLogitBiasRequestDto,
     OpenAiLogitBiasResponseDto, OpenAiTokenCountBatchRequestDto, OpenAiTokenCountBatchResponseDto,
-    OpenAiTokenPrefixCountRequestDto, TextTokenCountRequestDto, TextTokenCountResponseDto,
+    OpenAiTokenPrefixCountRequestDto, TextTokenCountBatchRequestDto, TextTokenCountRequestDto,
+    TextTokenCountResponseDto,
 };
 use crate::errors::ApplicationError;
 use serde_json::Value;
@@ -13,12 +14,6 @@ use tt_domain::errors::DomainError;
 use tt_ports::repositories::tokenizer_repository::{Estimated, TokenizerRepository};
 
 const REPLACEMENT_CHARACTER: &str = "\u{fffd}";
-
-#[derive(serde::Deserialize)]
-pub struct TextTokenCountBatchRequestDto {
-    pub model: String,
-    pub texts: Vec<String>,
-}
 
 pub struct TokenizationService {
     tokenizer_repository: Arc<dyn TokenizerRepository>,

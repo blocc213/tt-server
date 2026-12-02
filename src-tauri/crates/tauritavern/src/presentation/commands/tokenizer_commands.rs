@@ -9,9 +9,9 @@ use tt_application::dto::tokenization_dto::{
     DecodeTokensRequestDto, DecodeTokensResponseDto, EncodeTokensRequestDto,
     EncodeTokensResponseDto, OpenAiLogitBiasRequestDto, OpenAiLogitBiasResponseDto,
     OpenAiTokenCountBatchRequestDto, OpenAiTokenCountBatchResponseDto,
-    OpenAiTokenPrefixCountRequestDto, TextTokenCountRequestDto, TextTokenCountResponseDto,
+    OpenAiTokenPrefixCountRequestDto, TextTokenCountBatchRequestDto, TextTokenCountRequestDto,
+    TextTokenCountResponseDto,
 };
-use tt_application::services::tokenization_service::TextTokenCountBatchRequestDto;
 
 #[tauri::command]
 pub async fn count_openai_tokens_batch(

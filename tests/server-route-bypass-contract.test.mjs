@@ -20,7 +20,6 @@ test('server-native routes bypass the in-page router in server mode', async () =
         const { shouldHandleInPage } = await importFreshRoutes();
         for (const path of [
             '/csrf-token',
-            '/api/bootstrap',
             '/api/backends/chat-completions/generate',
             '/api/backends/chat-completions/status',
         ]) {
@@ -47,6 +46,7 @@ test('server mode keeps non-native upstream routes in-page', async () => {
     const restore = installWindow(true);
     try {
         const { shouldHandleInPage } = await importFreshRoutes();
+        assert.equal(shouldHandleInPage('/api/bootstrap'), true);
         assert.equal(shouldHandleInPage('/api/settings/get'), true);
         assert.equal(shouldHandleInPage('/api/characters/all'), true);
         assert.equal(shouldHandleInPage('/api/worldinfo/get'), true);

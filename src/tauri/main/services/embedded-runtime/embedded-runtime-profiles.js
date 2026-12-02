@@ -73,7 +73,7 @@ export function resolveEmbeddedRuntimeProfile(profileName) {
     }
 
     if (isMobileHost() || (isServerEnv()
-        && window.matchMedia?.('(pointer: coarse) and (max-width: 1000px)').matches)) {
+        && globalThis.window?.matchMedia?.('(pointer: coarse) and (max-width: 1000px)')?.matches)) {
         return MOBILE_SAFE_PROFILE;
     }
 

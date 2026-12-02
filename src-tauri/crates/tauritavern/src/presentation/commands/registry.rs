@@ -427,6 +427,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         super::tokenizer_commands::count_openai_tokens_batch,
         super::tokenizer_commands::count_openai_token_prefixes,
         super::tokenizer_commands::count_text_tokens,
+        super::tokenizer_commands::count_text_tokens_batch,
         super::tokenizer_commands::encode_tokens,
         super::tokenizer_commands::decode_tokens,
         super::tokenizer_commands::build_openai_logit_bias,
