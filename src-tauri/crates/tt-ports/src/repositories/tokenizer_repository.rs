@@ -36,6 +36,12 @@ pub trait TokenizerRepository: Send + Sync {
     /// Estimates plain text, without message framing.
     fn estimate_text(&self, model: &str, text: &str) -> Result<Estimated<usize>, DomainError>;
 
+    fn estimate_text_batch(
+        &self,
+        model: &str,
+        texts: &[String],
+    ) -> Result<Estimated<Vec<usize>>, DomainError>;
+
     /// Estimates `base` followed by each prefix of `suffixes`, as a message of only that content.
     /// Empty text is zero. Once an estimate reaches `stop_at`, the remaining entries repeat it.
     fn estimate_text_prefixes(

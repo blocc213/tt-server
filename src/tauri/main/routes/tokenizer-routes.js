@@ -77,6 +77,22 @@ function registerCodecRoutes(router, context, jsonResponse, basePath, resolveMod
         }
     });
 
+    router.post(`${basePath}/count-text-batch`, async (/** @type {{ body: unknown; url?: URL }} */ { body, url }) => {
+        if (!Array.isArray(body) || body.some(text => typeof text !== 'string')) {
+            return jsonResponse({ error: 'Tokenizer text batch must be an array of strings' }, 400);
+        }
+        try {
+            return jsonResponse(await context.safeInvoke('count_text_tokens_batch', { dto: { model: resolveModel(url), texts: body } }));
+        } catch (error) {
+            const cause = error instanceof Error ? error.cause : error;
+            const message = extractErrorText(error);
+            const unsupported = asObject(cause)?.Unsupported !== undefined
+                || message === 'Command count_text_tokens_batch not found'
+                || (asObject(error)?.status === 404 && message === 'Command `count_text_tokens_batch` is not available in server mode');
+            return jsonResponse({ error: message }, unsupported ? 501 : 500);
+        }
+    });
+
     router.post(`${basePath}/encode`, async (/** @type {{ body: unknown; url?: URL }} */ { body, url }) => {
         const text = textOf(body);
         if (text === null) {

@@ -607,6 +607,19 @@ impl TokenizerRepository for MiktikTokenizerRepository {
         self.estimate_with(model, |tokenizer| tokenizer.estimate_tokens(text))
     }
 
+    fn estimate_text_batch(
+        &self,
+        model: &str,
+        texts: &[String],
+    ) -> Result<Estimated<Vec<usize>>, DomainError> {
+        self.estimate_with(model, |tokenizer| {
+            texts
+                .iter()
+                .map(|text| tokenizer.estimate_tokens(text))
+                .collect()
+        })
+    }
+
     fn estimate_text_prefixes(
         &self,
         model: &str,

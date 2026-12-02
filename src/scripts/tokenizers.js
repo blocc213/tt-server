@@ -686,7 +686,10 @@ export async function getTokenCountAsync(str, padding = undefined) {
         return cachedCount;
     }
 
-    const { count, fallback } = await callTokenizerAsync(tokenizerType, str);
+    return finishTextCount(cacheState, cacheKey, padding, await callTokenizerAsync(tokenizerType, str));
+}
+
+function finishTextCount(cacheState, cacheKey, padding, { count, fallback }) {
     const result = count + padding;
 
     if (isNaN(result)) {
@@ -790,7 +793,58 @@ export async function getTokenCountsAsync(strings, padding = undefined) {
         return counts.map((count, index) => strings[index]?.length ? count : 0);
     }
 
-    return Promise.all(strings.map(text => getTokenCountAsync(text, padding)));
+    const type = main_api === 'openai' ? tokenizers.NONE : resolveTokenizer(power_user.tokenizer);
+    const endpoint = TOKENIZER_URLS[type]?.count;
+    if (!endpoint?.endsWith('/count-text')) {
+        return Promise.all(strings.map(text => getTokenCountAsync(text, padding)));
+    }
+
+    padding ??= 0;
+    const cache = getTokenCacheState(resolveTokenCacheChatId());
+    await cache.loaded;
+    const counts = new Array(strings.length).fill(0);
+    const misses = [];
+    strings.forEach((text, index) => {
+        if (typeof text !== 'string' || !text.length) return;
+        const key = getTextTokenCacheKey(type, text, padding);
+        const cached = readCachedCount(cache, key);
+        if (cached !== undefined) counts[index] = cached;
+        else misses.push({ text, key, index });
+    });
+    if (!misses.length) return counts;
+
+    let batch;
+    let unsupported = false;
+    try {
+        const response = await fetch(`${endpoint}-batch`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(misses.map(miss => miss.text)),
+        });
+        unsupported = response.status === 501 || response.status === 404;
+        if (!unsupported) {
+            if (!response.ok) throw new Error(`Tokenizer text batch failed: HTTP ${response.status}`);
+            const data = await response.json();
+            if (!Array.isArray(data?.token_counts) || data.token_counts.length !== misses.length
+                || !data.token_counts.every(count => Number.isSafeInteger(count) && count >= 0)) {
+                throw new Error('Invalid tokenizer text batch response');
+            }
+            batch = data;
+        }
+    } catch (error) {
+        console.warn('Text token batch failed, using tokenizer failure estimates:', error);
+    }
+    if (batch) {
+        misses.forEach(({ key, index }, i) => {
+            counts[index] = finishTextCount(cache, key, padding, { count: batch.token_counts[i], fallback: batch.fallback !== false });
+        });
+    } else {
+        await Promise.all(misses.map(async ({ text, key, index }) => {
+            const result = unsupported ? await callTokenizerAsync(type, text)
+                : await new Promise(resolve => settleTokenCount(null, text, resolve));
+            counts[index] = finishTextCount(cache, key, padding, result);
+        }));
+    }
+    return counts;
 }
 
 /**

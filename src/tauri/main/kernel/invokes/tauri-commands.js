@@ -27,6 +27,7 @@ export {};
  *   | 'count_openai_token_prefixes'
  *   | 'count_openai_tokens_batch'
  *   | 'count_text_tokens'
+ *   | 'count_text_tokens_batch'
  *   | 'assign_images_to_metadata_folder'
  *   | 'create_character'
  *   | 'create_character_with_avatar'

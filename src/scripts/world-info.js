@@ -259,6 +259,15 @@ const defaultGlobalScanData = Object.freeze({
     creatorNotes: '',
 });
 
+const scanFields = [
+    ['matchPersonaDescription', 'personaDescription'],
+    ['matchCharacterDescription', 'characterDescription'],
+    ['matchCharacterPersonality', 'characterPersonality'],
+    ['matchCharacterDepthPrompt', 'characterDepthPrompt'],
+    ['matchScenario', 'scenario'],
+    ['matchCreatorNotes', 'creatorNotes'],
+];
+
 /**
  * Represents a scanning buffer for one evaluation of World Info.
  */
@@ -287,6 +296,9 @@ class WorldInfoBuffer {
      * @type {string[]} Array of strings added by prompt injections that are valid for the current scan
      */
     #injectBuffer = [];
+
+    #haystacks = new Map();
+    #fieldValues = [];
 
     /**
      * @type {number} The skew of the global scan depth. Used in "min activations"
@@ -325,32 +337,25 @@ class WorldInfoBuffer {
         }
     }
 
-    /**
-     * Gets a string that respects the case sensitivity setting
-     * @param {string} str The string to transform
-     * @param {WIScanEntry} entry The entry that triggered the scan
-     * @returns {string} The transformed string
-    */
-    #transformString(str, entry) {
-        const caseSensitive = entry.caseSensitive ?? world_info_case_sensitive;
-        return caseSensitive ? str : str.toLowerCase();
+    beginScan() {
+        this.#haystacks.clear();
     }
 
     /**
      * Gets all messages up to the given depth + recursion buffer.
      * @param {WIScanEntry} entry The entry that triggered the scan
      * @param {number} scanState The state of the scan
-     * @returns {string} A slice of buffer until the given depth (inclusive)
+     * @returns {{ text: string, lower?: string }} The scan text and its lazy case-insensitive copy
      */
     get(entry, scanState) {
         let depth = entry.scanDepth ?? this.getDepth();
         if (depth <= this.#startDepth) {
-            return '';
+            return { text: '', lower: '' };
         }
 
         if (depth < 0) {
             console.error(`[WI] Invalid WI scan depth ${depth}. Must be >= 0`);
-            return '';
+            return { text: '', lower: '' };
         }
 
         if (depth > MAX_SCAN_DEPTH) {
@@ -358,58 +363,62 @@ class WorldInfoBuffer {
             depth = MAX_SCAN_DEPTH;
         }
 
+        const includeRecurse = this.#recurseBuffer.length > 0 && scanState !== scan_state.MIN_ACTIVATIONS;
+        let fields = 0;
+        for (let i = 0; i < scanFields.length; i++) {
+            const [flag, field] = scanFields[i];
+            if (!entry[flag]) continue;
+            const value = this.#globalScanData[field];
+            if (value !== this.#fieldValues[i]) {
+                // The caller owns globalScanData and can change it during a scan.
+                this.#haystacks.clear();
+                this.#fieldValues[i] = value;
+            }
+            if (value) fields |= 1 << i;
+        }
+        const key = `${depth}:${fields}:${includeRecurse}`;
+        const cached = this.#haystacks.get(key);
+        if (cached) return cached;
+
         const MATCHER = '\x01';
         const JOINER = '\n' + MATCHER;
         let result = MATCHER + this.#depthBuffer.slice(this.#startDepth, depth).join(JOINER);
 
-        if (entry.matchPersonaDescription && this.#globalScanData.personaDescription) {
-            result += JOINER + this.#globalScanData.personaDescription;
-        }
-        if (entry.matchCharacterDescription && this.#globalScanData.characterDescription) {
-            result += JOINER + this.#globalScanData.characterDescription;
-        }
-        if (entry.matchCharacterPersonality && this.#globalScanData.characterPersonality) {
-            result += JOINER + this.#globalScanData.characterPersonality;
-        }
-        if (entry.matchCharacterDepthPrompt && this.#globalScanData.characterDepthPrompt) {
-            result += JOINER + this.#globalScanData.characterDepthPrompt;
-        }
-        if (entry.matchScenario && this.#globalScanData.scenario) {
-            result += JOINER + this.#globalScanData.scenario;
-        }
-        if (entry.matchCreatorNotes && this.#globalScanData.creatorNotes) {
-            result += JOINER + this.#globalScanData.creatorNotes;
+        for (let i = 0; i < scanFields.length; i++) {
+            if (fields & (1 << i)) result += JOINER + this.#fieldValues[i];
         }
 
         if (this.#injectBuffer.length > 0) {
             result += JOINER + this.#injectBuffer.join(JOINER);
         }
 
-        // Min activations should not include the recursion buffer
-        if (this.#recurseBuffer.length > 0 && scanState !== scan_state.MIN_ACTIVATIONS) {
+        if (includeRecurse) {
             result += JOINER + this.#recurseBuffer.join(JOINER);
         }
 
-        return result;
+        const haystack = { text: result };
+        this.#haystacks.set(key, haystack);
+        return haystack;
     }
 
     /**
      * Matches the given string against the buffer.
-     * @param {string} haystack The string to search in
+     * @param {{ text: string, lower?: string }} buffer The scan text to search in
      * @param {string} needle The string to search for
      * @param {WIScanEntry} entry The entry that triggered the scan
      * @returns {boolean} True if the string was found in the buffer
      */
-    matchKeys(haystack, needle, entry) {
+    matchKeys(buffer, needle, entry) {
         // If the needle is a regex, we do regex pattern matching and override all the other options
         const keyRegex = parseRegexFromString(needle);
         if (keyRegex) {
-            return keyRegex.test(haystack);
+            return keyRegex.test(buffer.text);
         }
 
         // Otherwise we do normal matching of plaintext with the chosen entry settings
-        haystack = this.#transformString(haystack, entry);
-        const transformedString = this.#transformString(needle, entry);
+        const caseSensitive = entry.caseSensitive ?? world_info_case_sensitive;
+        const haystack = caseSensitive ? buffer.text : (buffer.lower ??= buffer.text.toLowerCase());
+        const transformedString = caseSensitive ? needle : needle.toLowerCase();
         const matchWholeWords = entry.matchWholeWords ?? world_info_match_whole_words;
 
         if (matchWholeWords) {
@@ -438,6 +447,7 @@ class WorldInfoBuffer {
      */
     addRecurse(message) {
         this.#recurseBuffer.push(message);
+        this.#haystacks.clear();
     }
 
     /**
@@ -446,6 +456,7 @@ class WorldInfoBuffer {
      */
     addInject(message) {
         this.#injectBuffer.push(message);
+        this.#haystacks.clear();
     }
 
     /**
@@ -4888,6 +4899,7 @@ async function checkWorldInfoInternal(chat, maxContext, isDryRun, globalScanData
     console.debug(`[WI] --- SEARCHING ENTRIES (on ${sortedEntries.length} entries) ---`);
 
     while (scanState) {
+        buffer.beginScan();
         //if world_info_max_recursion_steps is non-zero min activations are disabled, and vice versa
         if (world_info_max_recursion_steps && world_info_max_recursion_steps <= count) {
             console.debug('[WI] Search stopped by reaching max recursion steps', world_info_max_recursion_steps);

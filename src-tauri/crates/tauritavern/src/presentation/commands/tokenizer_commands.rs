@@ -11,6 +11,7 @@ use tt_application::dto::tokenization_dto::{
     OpenAiTokenCountBatchRequestDto, OpenAiTokenCountBatchResponseDto,
     OpenAiTokenPrefixCountRequestDto, TextTokenCountRequestDto, TextTokenCountResponseDto,
 };
+use tt_application::services::tokenization_service::TextTokenCountBatchRequestDto;
 
 #[tauri::command]
 pub async fn count_openai_tokens_batch(
@@ -55,6 +56,20 @@ pub async fn count_text_tokens(
         .count_text_tokens(dto)
         .await
         .map_err(map_command_error("Failed to count text tokens"))
+}
+
+#[tauri::command]
+pub async fn count_text_tokens_batch(
+    dto: TextTokenCountBatchRequestDto,
+    app_state: State<'_, Arc<AppState>>,
+) -> Result<OpenAiTokenCountBatchResponseDto, CommandError> {
+    log_command("count_text_tokens_batch");
+    app_state
+        .services
+        .tokenization_service
+        .count_text_tokens_batch(dto)
+        .await
+        .map_err(map_command_error("Failed to count text tokens batch"))
 }
 
 #[tauri::command]
