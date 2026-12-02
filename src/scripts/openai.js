@@ -2882,8 +2882,12 @@ export function tryParseStreamingError(response, decoded, { quiet = false } = {}
     } catch {
         return;
     }
+    checkStreamingFrame(response, data, quiet);
+}
+
+function checkStreamingFrame(response, data, quiet = false) {
     if (!data) {
-        return;
+        return data;
     }
 
     checkQuotaError(data, { quiet });
@@ -2893,6 +2897,7 @@ export function tryParseStreamingError(response, decoded, { quiet = false } = {}
         !quiet && toastr.error(message, 'Chat Completion API');
         throw new Error(message);
     }
+    return data;
 }
 
 /**
@@ -4989,8 +4994,7 @@ function parseChatCompletionStream(response, generate_data, type, requestModel, 
                     claudeNative?.finish();
                     return;
                 }
-                tryParseStreamingError(response, rawData);
-                const parsed = JSON.parse(rawData);
+                const parsed = checkStreamingFrame(response, JSON.parse(rawData));
 
                 // Usage updates are cumulative snapshots, including metadata-only terminal chunks.
                 Object.assign(state.usage, parsed.message?.usage, parsed.usageMetadata, parsed.usage);

@@ -116,6 +116,7 @@ async fn run(
         "get_horde_user_info"=>ok(s.horde_service.user_info().await?),
         "start_horde_text_stream"=>ok(s.horde_service.start_text_stream(stream_id(&args,"streamId")?,arg(&args,"dto")?).await?),
         "count_text_tokens"=>ok(s.tokenization_service.count_text_tokens(arg(&args,"dto")?).await?),
+        "count_text_tokens_batch"=>ok(s.tokenization_service.count_text_tokens_batch(arg(&args,"dto")?).await?),
         "get_openrouter_providers"=>ok(s.provider_metadata_service.openrouter_providers().await?),
         "exchange_openrouter_code"=>ok(s.provider_metadata_service.exchange_openrouter_code(arg(&args,"dto")?).await?),
         "devlog_get_llm_api_log_view"=>{

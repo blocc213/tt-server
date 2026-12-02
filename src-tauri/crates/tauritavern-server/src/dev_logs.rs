@@ -1,15 +1,15 @@
 //! In-memory development logs behind `/backendlog` and `/llmlog`.
 //!
-//! The desktop host keeps the same data in `tauritavern::infrastructure::logging`
-//! and pushes it through Tauri events; the browser has no event channel, so the
-//! viewers poll these stores by monotonically increasing `id`.
+//! Subscribers wake on writes and read retained entries after their last delivered id.
 
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value};
+use tokio::sync::broadcast;
 use tracing::Subscriber;
 use tracing_subscriber::layer::{Context, Layer};
 use tt_adapter_provider_http::llm_exchange_view::{
@@ -24,22 +24,32 @@ const BACKEND_LOG_BUFFER_LIMIT: usize = 800;
 const BACKEND_LOG_MAX_MESSAGE_BYTES: usize = 3072;
 
 /// Process-wide like the tracing subscriber that feeds it.
-pub static BACKEND_LOGS: BackendLogStore = BackendLogStore {
+pub static BACKEND_LOGS: LazyLock<BackendLogStore> = LazyLock::new(|| BackendLogStore {
     next_id: AtomicU64::new(1),
     entries: Mutex::new(VecDeque::new()),
-};
+    changes: broadcast::Sender::new(1),
+});
 
 pub struct BackendLogStore {
     next_id: AtomicU64,
     entries: Mutex<VecDeque<BackendLogEntryDto>>,
+    changes: broadcast::Sender<()>,
 }
 
 impl BackendLogStore {
     pub fn tail(&self, limit: usize) -> Vec<BackendLogEntryDto> {
+        self.tail_after(0, limit)
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    pub fn tail_after(&self, after: u64, limit: usize) -> Vec<BackendLogEntryDto> {
         let entries = self.entries.lock();
+        let start = entries.partition_point(|entry| entry.id <= after);
         entries
-            .iter()
-            .skip(entries.len().saturating_sub(limit))
+            .range(start.max(entries.len().saturating_sub(limit))..)
             .cloned()
             .collect()
     }
@@ -47,8 +57,7 @@ impl BackendLogStore {
     fn push(&self, level: String, target: String, mut message: String) {
         truncate_utf8(&mut message, BACKEND_LOG_MAX_MESSAGE_BYTES);
         let mut entries = self.entries.lock();
-        // Id allocation under the lock keeps the buffer ordered by id, which
-        // the polling viewer relies on.
+        // Allocate ids under the lock so a cursor never skips a concurrent write.
         entries.push_back(BackendLogEntryDto {
             id: self.next_id.fetch_add(1, Ordering::Relaxed),
             timestamp_ms: chrono::Utc::now().timestamp_millis(),
@@ -59,6 +68,7 @@ impl BackendLogStore {
         if entries.len() > BACKEND_LOG_BUFFER_LIMIT {
             entries.pop_front();
         }
+        let _ = self.changes.send(());
     }
 }
 
@@ -139,6 +149,7 @@ pub struct LlmApiLogStore {
     next_id: AtomicU64,
     keep: AtomicU64,
     entries: Mutex<VecDeque<LlmApiLogEntry>>,
+    changes: broadcast::Sender<()>,
 }
 
 impl LlmApiLogStore {
@@ -147,6 +158,7 @@ impl LlmApiLogStore {
             next_id: AtomicU64::new(1),
             keep: AtomicU64::new(u64::from(keep)),
             entries: Mutex::new(VecDeque::new()),
+            changes: broadcast::Sender::new(1),
         }
     }
 
@@ -170,13 +182,24 @@ impl LlmApiLogStore {
         entry.raw.id = id;
         entries.push_back(entry);
         self.enforce_keep(&mut entries);
+        if !entries.is_empty() {
+            let _ = self.changes.send(());
+        }
     }
 
     pub fn index(&self, limit: usize) -> Vec<LlmApiLogIndexEntryDto> {
+        self.index_after(0, limit)
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    pub fn index_after(&self, after: u64, limit: usize) -> Vec<LlmApiLogIndexEntryDto> {
         let entries = self.entries.lock();
+        let start = entries.partition_point(|entry| entry.preview.id <= after);
         entries
-            .iter()
-            .skip(entries.len().saturating_sub(limit))
+            .range(start.max(entries.len().saturating_sub(limit))..)
             .map(|entry| {
                 let p = &entry.preview;
                 LlmApiLogIndexEntryDto {

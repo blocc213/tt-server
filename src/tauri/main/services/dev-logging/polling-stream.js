@@ -3,16 +3,79 @@
 const POLL_INTERVAL_MS = 1000;
 
 /**
- * Server-mode stand-in for Tauri event streams: the browser has no host event
- * channel, so new log entries are found by polling an id-ordered tail.
- * Entries present when subscribing are the caller's initial snapshot and are
- * not dispatched again.
+ * One cursor and one live connection per topic. Older servers only expose the tail RPC.
  *
  * @template {{ id: number }} T
- * @param {() => Promise<T[]>} fetchTail
- * @param {number} [intervalMs]
+ * @param {string} topic
+ * @param {(limit: number) => Promise<T[]>} fetchTail
+ * @param {number} tailLimit
  */
-export function createPollingSubscribe(fetchTail, intervalMs = POLL_INTERVAL_MS) {
+export function createServerLogSubscribe(topic, fetchTail, tailLimit) {
+    // Dev bridges are installed before the page router takes ownership of /api/*.
+    const serverFetch = globalThis.fetch.bind(globalThis);
+    /** @type {Set<(entry: T) => void>} */
+    const subscribers = new Set();
+    /** @type {{ controller: AbortController, ready: Promise<void> } | undefined} */
+    let active;
+
+    /** @param {AbortSignal} signal */
+    async function start(signal) {
+        let lastId = (await fetchTail(1)).at(-1)?.id ?? 0;
+        let poll = false;
+        /** @type {ReturnType<typeof setTimeout> | undefined} */
+        let timer;
+        signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+
+        /** @param {T[]} entries */
+        function deliver(entries) {
+            for (const entry of entries) {
+                if (signal.aborted || entry.id <= lastId) continue;
+                lastId = entry.id;
+                for (const handler of subscribers) {
+                    try { handler(entry); } catch (error) { console.warn('Log subscriber failed:', error); }
+                }
+            }
+        }
+
+        async function receive() {
+            if (signal.aborted) return;
+            try {
+                if (poll) {
+                    deliver(await fetchTail(tailLimit));
+                } else {
+                    const response = await serverFetch(`/api/tauritavern/events?topic=${topic}&afterId=${lastId}`, {
+                        signal, credentials: 'same-origin', headers: { Accept: 'text/event-stream' },
+                    });
+                    if (response.status === 401 || response.status === 403) return;
+                    if ([404, 405, 501].includes(response.status) || (response.ok && !response.headers.get('content-type')?.startsWith('text/event-stream'))) {
+                        await response.body?.cancel();
+                        poll = true;
+                    } else {
+                        if (!response.ok || !response.body) throw new Error(`Log stream failed: HTTP ${response.status}`);
+                        const { default: EventSourceStream } = await import('../../../../scripts/sse-stream.js');
+                        const body = /** @type {ReadableStream<BufferSource>} */ (response.body);
+                        const reader = body.pipeThrough(new EventSourceStream()).getReader();
+                        try {
+                            while (!signal.aborted) {
+                                const { value, done } = await reader.read();
+                                if (done) return; // The server closes cleanly on logout or session expiry.
+                                deliver(JSON.parse(value.data));
+                            }
+                        } finally {
+                            await reader.cancel();
+                        }
+                    }
+                }
+            } catch (error) {
+                if (signal.aborted) return;
+                if (error && typeof error === 'object' && 'status' in error && (error.status === 401 || error.status === 403)) return;
+                console.warn('[TauriTavern] Log subscription failed:', error);
+            }
+            if (!signal.aborted) timer = setTimeout(receive, POLL_INTERVAL_MS);
+        }
+        void receive();
+    }
+
     /**
      * @param {(entry: T) => void} handler
      * @returns {Promise<() => Promise<void>>}
@@ -22,32 +85,25 @@ export function createPollingSubscribe(fetchTail, intervalMs = POLL_INTERVAL_MS)
             throw new Error('handler must be a function');
         }
 
-        let lastId = Math.max(0, ...(await fetchTail()).map(entry => entry.id));
-        let stopped = false;
-        /** @type {ReturnType<typeof setTimeout> | undefined} */
-        let timer;
-
-        async function poll() {
-            try {
-                for (const entry of await fetchTail()) {
-                    if (stopped) return;
-                    if (entry.id > lastId) {
-                        lastId = entry.id;
-                        handler(entry);
-                    }
-                }
-            } catch (error) {
-                // A transient network failure must not end the live view; the
-                // next poll catches up from lastId.
-                console.warn('[TauriTavern] Log poll failed:', error);
-            }
-            if (!stopped) timer = setTimeout(poll, intervalMs);
+        /** @param {T} entry */
+        const listener = entry => handler(entry);
+        subscribers.add(listener);
+        if (!active) {
+            const controller = new AbortController();
+            active = { controller, ready: start(controller.signal) };
         }
-
-        timer = setTimeout(poll, intervalMs);
-        return async () => {
-            stopped = true;
-            clearTimeout(timer);
+        const connection = active;
+        const unsubscribe = async () => {
+            if (!subscribers.delete(listener) || subscribers.size || active !== connection) return;
+            connection.controller.abort();
+            active = undefined;
         };
+        try {
+            await connection.ready;
+        } catch (error) {
+            await unsubscribe();
+            throw error;
+        }
+        return unsubscribe;
     };
 }

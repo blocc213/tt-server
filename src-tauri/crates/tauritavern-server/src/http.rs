@@ -1,15 +1,20 @@
 //! HTTP routing and the authentication gate.
 
+use std::time::Duration;
+
 use axum::body::Body;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::{DefaultBodyLimit, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
-use serde::Deserialize;
+use axum::{Extension, Json, Router};
+use futures_util::stream;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::{broadcast, watch};
 use tower_http::decompression::RequestDecompressionLayer;
 
 use crate::auth::{SESSION_COOKIE, session_token_from_cookies};
@@ -37,6 +42,7 @@ pub fn router(state: SharedState) -> Router {
     let protected = Router::new()
         .route("/csrf-token", get(csrf_token))
         .route("/api/bootstrap", post(bootstrap))
+        .route("/api/tauritavern/events", get(log_events))
         .route("/api/chats/get", post(crate::chat::get_chat))
         .route("/api/chats/save", post(crate::chat::save_chat))
         .route("/api/users/backup", post(crate::archive::user_backup))
@@ -82,6 +88,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/rpc-raw/{command}", post(rpc_raw))
         .route("/api/logout", post(logout))
         .fallback(crate::resource::serve)
+        .layer(Extension(watch::Sender::new(())))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_session,
@@ -137,19 +144,26 @@ async fn login(
     Ok(response)
 }
 
-async fn logout(State(state): State<SharedState>, request: Request) -> Response {
-    if let Some(token) = request
-        .headers()
+fn session_token(headers: &HeaderMap) -> Option<&str> {
+    headers
         .get(header::COOKIE)
         .and_then(|value| value.to_str().ok())
         .and_then(session_token_from_cookies)
-    {
+}
+
+async fn logout(
+    State(state): State<SharedState>,
+    Extension(logouts): Extension<watch::Sender<()>>,
+    request: Request,
+) -> Response {
+    if let Some(token) = session_token(request.headers()) {
         state.auth.logout(token);
         state.browser_resources.close_session(token);
     }
     if state.auth.is_open() {
         state.browser_resources.close_session("open");
     }
+    logouts.send_replace(());
 
     let mut response = Json(json!({ "ok": true })).into_response();
     if let Ok(cookie) = HeaderValue::from_str(&format!("{SESSION_COOKIE}=; Path=/; Max-Age=0")) {
@@ -163,12 +177,7 @@ async fn require_session(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let token = request
-        .headers()
-        .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(session_token_from_cookies)
-        .map(str::to_owned);
+    let token = session_token(request.headers()).map(str::to_owned);
     if state.auth.is_open()
         || token
             .as_deref()
@@ -216,6 +225,91 @@ async fn require_session(
         Json(json!({ "error": "Not signed in" })),
     )
         .into_response()
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum LogTopic {
+    BackendLogs,
+    LlmApiLogs,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LogQuery {
+    topic: LogTopic,
+    #[serde(default)]
+    after_id: u64,
+}
+
+fn log_batch<T: Serialize>(
+    entries: &[T],
+    cursor: &mut u64,
+    id: impl FnOnce(&T) -> u64,
+) -> Result<Event, axum::Error> {
+    if let Some(last) = entries.last() {
+        *cursor = id(last);
+        Event::default().json_data(entries)
+    } else {
+        Ok(Event::default().comment("keepalive"))
+    }
+}
+
+async fn log_events(
+    State(state): State<SharedState>,
+    Extension(logouts): Extension<watch::Sender<()>>,
+    Query(LogQuery { topic, after_id }): Query<LogQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let token = session_token(&headers).unwrap_or_default().to_owned();
+    // Subscribe before replay; a coalesced or lagged notification still reads the entire delta.
+    let changes = match topic {
+        LogTopic::BackendLogs => crate::dev_logs::BACKEND_LOGS.subscribe(),
+        LogTopic::LlmApiLogs => state.services.llm_api_logs.subscribe(),
+    };
+    let initial = (state, token, changes, logouts.subscribe(), after_id, true);
+    let events = stream::try_unfold(
+        initial,
+        move |(state, token, mut changes, mut logouts, mut cursor, first)| async move {
+            let read_delta = if first {
+                true
+            } else {
+                tokio::select! {
+                    result = changes.recv() => match result {
+                        Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => true,
+                        Err(broadcast::error::RecvError::Closed) => return Ok(None),
+                    },
+                    result = logouts.changed() => {
+                        if result.is_err() || state.auth.is_open() { return Ok(None); }
+                        false
+                    },
+                    _ = tokio::time::sleep(Duration::from_secs(15)) => false,
+                }
+            };
+            if !state.auth.is_valid_session(&token) {
+                return Ok(None);
+            }
+            let event = if read_delta {
+                match topic {
+                    LogTopic::BackendLogs => log_batch(
+                        &crate::dev_logs::BACKEND_LOGS.tail_after(cursor, usize::MAX),
+                        &mut cursor,
+                        |entry| entry.id,
+                    )?,
+                    LogTopic::LlmApiLogs => log_batch(
+                        &state.services.llm_api_logs.index_after(cursor, usize::MAX),
+                        &mut cursor,
+                        |entry| entry.id,
+                    )?,
+                }
+            } else {
+                Event::default().comment("keepalive")
+            };
+            let next = (state, token, changes, logouts, cursor, false);
+            Ok::<_, axum::Error>(Some((event, next)))
+        },
+    );
+    Sse::new(events).into_response()
 }
 
 async fn csrf_token(State(state): State<SharedState>) -> Json<Value> {

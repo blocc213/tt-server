@@ -14,6 +14,12 @@ use tt_ports::repositories::tokenizer_repository::{Estimated, TokenizerRepositor
 
 const REPLACEMENT_CHARACTER: &str = "\u{fffd}";
 
+#[derive(serde::Deserialize)]
+pub struct TextTokenCountBatchRequestDto {
+    pub model: String,
+    pub texts: Vec<String>,
+}
+
 pub struct TokenizationService {
     tokenizer_repository: Arc<dyn TokenizerRepository>,
 }
@@ -95,6 +101,23 @@ impl TokenizationService {
             .await?;
 
         Ok(TextTokenCountResponseDto { count, fallback })
+    }
+
+    pub async fn count_text_tokens_batch(
+        &self,
+        dto: TextTokenCountBatchRequestDto,
+    ) -> Result<OpenAiTokenCountBatchResponseDto, ApplicationError> {
+        let TextTokenCountBatchRequestDto { model, texts } = dto;
+        self.tokenizer_repository.ensure_model_ready(&model).await?;
+        let estimate = self
+            .blocking("Text token count batch", move |repository| {
+                repository.estimate_text_batch(&model, &texts)
+            })
+            .await?;
+        Ok(OpenAiTokenCountBatchResponseDto {
+            token_counts: estimate.value,
+            fallback: estimate.fallback,
+        })
     }
 
     pub async fn encode_tokens(
@@ -277,6 +300,14 @@ mod tests {
             _model: &str,
             _text: &str,
         ) -> Result<Estimated<usize>, DomainError> {
+            unreachable!("token chunk tests do not count text")
+        }
+
+        fn estimate_text_batch(
+            &self,
+            _model: &str,
+            _texts: &[String],
+        ) -> Result<Estimated<Vec<usize>>, DomainError> {
             unreachable!("token chunk tests do not count text")
         }
 
