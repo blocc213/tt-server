@@ -55,6 +55,21 @@ test('sync and batch formatting produce the same sanitized HTML, including empty
     expect(bodies.every(body => !body.querySelector('script, [onclick]'))).toBeTruthy();
 });
 
+test('curly double quotes highlight dialogue without consuming narration or markup', async () => {
+    const { window, script, power_user } = await openFrontend();
+    power_user.encode_tags = false;
+    power_user.auto_fix_generated_markdown = false;
+    const text = '”甲“旁白”乙“ “丙“ ”丁”\nHe held a 10" blade. “Stay back!”\n» 状态栏 — “欢迎光临！”\n‘Wait—don’t move!’\n<em title="attribute">正文</em>\n\n```\n”代码“\n```';
+    script.chat.push(message(text));
+    const root = window.document.createElement('div');
+    root.innerHTML = script.messageFormatting(text, 'Alice', false, false, 0);
+    expect([...root.querySelectorAll('q')].map(q => q.textContent)).toEqual([
+        '“甲”', '“乙”', '“丙”', '“丁”', '“Stay back!”', '“欢迎光临！”',
+    ]);
+    expect(root.querySelector('em').title).toBe('attribute');
+    expect(root.querySelector('pre code').textContent.trim()).toBe('”代码“');
+});
+
 test('streaming formats each version by blocks into the HTML of the whole message', async () => {
     const { window, script, power_user, load } = await openFrontend();
     power_user.auto_fix_generated_markdown = true;

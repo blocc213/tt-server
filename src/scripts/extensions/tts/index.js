@@ -561,7 +561,7 @@ function parseMessageSegments(text) {
     }
 
     const segments = [];
-    const segmentRegex = /(\*[^*]*?\*)|(".*?")|(\u201C.*?\u201D)|(\u00AB.*?\u00BB)|(\u300C.*?\u300D)|(\u300E.*?\u300F)|(\uFF02.*?\uFF02)/gim;
+    const segmentRegex = /(\*[^*]*?\*)|(".*?")|([\u201C\u201D].*?[\u201C\u201D])|(\u00AB.*?\u00BB)|(\u300C.*?\u300D)|(\u300E.*?\u300F)|(\uFF02.*?\uFF02)/gim;
     let lastIndex = 0;
     let match;
 
@@ -824,10 +824,14 @@ function joinQuotedBlocks(text, opts = {}) {
     const stack = []; // [{ opener, expectedClose, start }]
     for (let i = 0; i < text.length; i++) {
         const ch = text[i];
+        if (ch === '\n' || ch === '\r') {
+            stack.length = 0;
+            continue;
+        }
         const top = stack[stack.length - 1];
 
         // Prefer closing the current open pair if the char matches its expected closer
-        if (top && ch === top.expectedClose) {
+        if (top && (ch === top.expectedClose || (!opts.pairs && top.opener === '“' && ch === '“'))) {
             const finished = stack.pop();
             if (stack.length === 0) {
                 // Only collect outermost quotes (contains all nested content)
@@ -837,8 +841,9 @@ function joinQuotedBlocks(text, opts = {}) {
         }
 
         // Otherwise, see if this is a new opener
-        if (openToClose[ch]) {
-            stack.push({ opener: ch, expectedClose: openToClose[ch], start: i });
+        const opener = !opts.pairs && ch === '”' ? '“' : ch;
+        if (openToClose[opener]) {
+            stack.push({ opener, expectedClose: openToClose[opener], start: i });
             continue;
         }
 
