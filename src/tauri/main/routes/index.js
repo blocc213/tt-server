@@ -28,18 +28,12 @@ import { registerSpriteRoutes } from './sprite-routes.js';
 import { registerCorsProxyRoutes } from './cors-proxy-routes.js';
 
 /**
- * Endpoints the server host answers itself.
- *
- * Under the app these are emulated in the page because there is no HTTP server
- * to talk to. Under the server host they are real routes, and the interceptor
- * must not shadow them: `/api/bootstrap` and `/csrf-token` exist server-side,
- * while generation must stream as SSE from the server rather than being
- * reassembled from an IPC channel. Chat routes stay in-page so legacy plugins
- * use the same loaded-revision commit path as the application.
+ * Endpoints the page delegates directly to the server. Bootstrap stays
+ * in-page on both hosts to normalize shallow character DTOs; generation
+ * uses the server's SSE transport.
  */
 const SERVER_NATIVE_ENDPOINTS = Object.freeze(new Set([
     '/csrf-token',
-    '/api/bootstrap',
     '/api/users/backup',
     '/api/backends/chat-completions/status',
     '/api/backends/chat-completions/generate',
@@ -88,8 +82,7 @@ export function registerRoutes(router, context, responses) {
 /**
  * True when the in-page router should answer this request.
  *
- * Server mode keeps the router for everything the server has no route for, so
- * upstream endpoints stay available without duplicating them twice.
+ * Only explicitly delegated paths bypass the page in server mode.
  */
 export function shouldHandleInPage(pathname) {
     return !(isServerEnv() && isServerNativeEndpoint(pathname));

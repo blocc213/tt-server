@@ -365,7 +365,7 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
         "get_all_characters" => ok(state
             .services
             .character_service
-            .get_all_characters(arg(&args, "shallow").unwrap_or(false))
+            .get_all_characters(opt_arg(&args, "shallow")?.unwrap_or(true))
             .await?),
         "get_character" => ok(state
             .services

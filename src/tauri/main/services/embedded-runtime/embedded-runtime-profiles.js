@@ -1,6 +1,7 @@
 // @ts-check
 
 import { isMobileHost } from '../../../../scripts/util/host-identity.js';
+import { isServerEnv } from '../../../../tauri-bridge.js';
 
 import {
     EMBEDDED_RUNTIME_PROFILE_AUTO,
@@ -71,7 +72,8 @@ export function resolveEmbeddedRuntimeProfile(profileName) {
         throw new Error(`Unsupported embedded runtime profile: ${normalized}`);
     }
 
-    if (isMobileHost()) {
+    if (isMobileHost() || (isServerEnv()
+        && window.matchMedia?.('(pointer: coarse) and (max-width: 1000px)').matches)) {
         return MOBILE_SAFE_PROFILE;
     }
 
