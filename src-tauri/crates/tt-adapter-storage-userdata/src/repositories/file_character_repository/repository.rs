@@ -52,19 +52,13 @@ impl FileCharacterRepository {
     }
 
     pub(crate) async fn discard_character_read_cache(&self, file_name: &str) {
-        {
-            let mut cache = self.memory_cache.lock().await;
-            cache.remove(file_name);
-        }
-        self.clear_shallow_index_cache().await;
+        self.memory_cache.lock().await.remove(file_name);
+        self.discard_shallow_index_entry(file_name).await;
     }
 
     pub(crate) async fn publish_character_write(&self, file_name: String, character: Character) {
-        {
-            let mut cache = self.memory_cache.lock().await;
-            cache.set(file_name, character);
-        }
-        self.clear_shallow_index_cache().await;
+        self.discard_shallow_index_entry(&file_name).await;
+        self.memory_cache.lock().await.set(file_name, character);
     }
 
     async fn default_create_avatar_carrier(&self) -> Result<CreateAvatarCarrier, DomainError> {
@@ -272,11 +266,7 @@ impl CharacterRepository for FileCharacterRepository {
             self.chat_repository.clear_chat_summary_index().await;
         }
 
-        {
-            let mut cache = self.memory_cache.lock().await;
-            cache.remove(name);
-        }
-        self.clear_shallow_index_cache().await;
+        self.discard_character_read_cache(name).await;
 
         Ok(())
     }
@@ -322,11 +312,7 @@ impl CharacterRepository for FileCharacterRepository {
         }
 
         if let Err(error) = Self::replace_character_png_file(&file_path, &new_image_data).await {
-            {
-                let mut cache = self.memory_cache.lock().await;
-                cache.remove(name);
-            }
-            self.clear_shallow_index_cache().await;
+            self.discard_character_read_cache(name).await;
             return Err(error);
         }
 
@@ -396,16 +382,12 @@ impl CharacterRepository for FileCharacterRepository {
             })?;
         }
 
-        let remove_old_cache_entry = old_name != target_file_stem;
-        let character = self.with_file_facts(character, &new_path).await?;
-        {
-            let mut cache = self.memory_cache.lock().await;
-            cache.set(target_file_stem.clone(), character.clone());
-            if remove_old_cache_entry {
-                cache.remove(old_name);
-            }
+        if old_name != target_file_stem {
+            self.discard_character_read_cache(old_name).await;
         }
-        self.clear_shallow_index_cache().await;
+        let character = self.with_file_facts(character, &new_path).await?;
+        self.publish_character_write(target_file_stem, character.clone())
+            .await;
 
         Ok(character)
     }
@@ -455,7 +437,7 @@ impl CharacterRepository for FileCharacterRepository {
             .await?;
 
         let file_name = character.get_file_name();
-        self.publish_character_write(file_name.clone(), character.clone())
+        self.publish_character_write(file_name, character.clone())
             .await;
         Ok(character)
     }

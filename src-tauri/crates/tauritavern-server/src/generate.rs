@@ -314,42 +314,34 @@ async fn forward_stream(
         GenerationStreamEventDto as EventDto, GenerationStreamStatusDto as Status,
     };
     let mut after = 0;
-    loop {
+    'stream: loop {
         let read = runtime.read_stream(id, after).await?;
-        let mut terminal = false;
+        // Status is session-wide; the terminal event can be several batches ahead.
+        if read.events.is_empty() && read.status != Status::Running {
+            break;
+        }
         for event in read.events {
-            let (seq, data) = match event {
-                EventDto::Chunk { seq, data } => (seq, data),
-                EventDto::Done { seq } => {
-                    terminal = true;
-                    (seq, "[DONE]".into())
+            match event {
+                EventDto::Chunk { seq, data } => {
+                    after = seq;
+                    if data != "[DONE]" && !send(data) {
+                        return Ok(());
+                    }
                 }
+                EventDto::Done { .. } => break 'stream,
                 EventDto::Error {
-                    seq,
-                    message,
-                    details,
+                    message, details, ..
                 } => {
                     if !send(json!({"error":{"message":message,"details":details}}).to_string()) {
                         return Ok(());
                     }
-                    terminal = true;
-                    (seq, "[DONE]".into())
+                    break 'stream;
                 }
-            };
-            after = seq;
-            if !send(data) {
-                return Ok(());
             }
         }
-        if terminal {
-            return Ok(());
-        }
-        if read.status != Status::Running {
-            send("[DONE]".into());
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
+    send("[DONE]".into());
+    Ok(())
 }
 
 /// Runs one provider call detached from any HTTP connection. Cancellation
@@ -479,6 +471,41 @@ fn scoped_stream_id(owner: &str, id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn finished_stream_forwards_every_buffered_chunk_before_done() {
+        let runtime = Arc::new(GenerationRuntime::new(None, false));
+        let (finished, terminal) = tokio::sync::oneshot::channel();
+        runtime
+            .start_stream(
+                "backlog".into(),
+                false,
+                None,
+                |sender, mut cancel| async move {
+                    for i in 0..130 {
+                        sender.send(i.to_string()).unwrap();
+                    }
+                    sender.send("[DONE]".into()).unwrap();
+                    cancel.changed().await.unwrap();
+                    finished.send(()).unwrap();
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        terminal.await.unwrap();
+
+        let mut frames = Vec::new();
+        forward_stream(&runtime, "backlog", |frame| {
+            frames.push(frame);
+            true
+        })
+        .await
+        .unwrap();
+        let mut expected: Vec<_> = (0..130).map(|i| i.to_string()).collect();
+        expected.push("[DONE]".into());
+        assert_eq!(frames, expected);
+    }
 
     #[test]
     fn stream_ids_are_restricted_to_safe_characters() {

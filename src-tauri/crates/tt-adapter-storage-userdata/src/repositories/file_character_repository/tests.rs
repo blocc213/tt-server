@@ -223,10 +223,6 @@ async fn write_character_card_json_canonicalizes_dirty_metadata_chunks() {
     let repository = repository_for_root(temp.path()).await;
 
     create_character(&repository, "Dirty Chunks").await;
-    repository
-        .find_all(true)
-        .await
-        .expect("create persistent shallow index");
 
     let character_path = temp.path().join("characters").join("Dirty Chunks.png");
     let clean_png = fs::read(&character_path)
@@ -261,7 +257,6 @@ async fn write_character_card_json_canonicalizes_dirty_metadata_chunks() {
         .count();
 
     assert_eq!(character_chunks_count, 2);
-    assert!(!shallow_index_path(temp.path()).exists());
 }
 
 #[tokio::test]
@@ -270,10 +265,6 @@ async fn write_character_card_json_replaces_avatar_even_when_metadata_is_unchang
     let repository = repository_for_root(temp.path()).await;
 
     create_character(&repository, "Avatar Edit").await;
-    repository
-        .find_all(true)
-        .await
-        .expect("create persistent shallow index");
 
     let avatar_path = temp.path().join("replacement-avatar.png");
     fs::write(&avatar_path, build_distinct_png())
@@ -294,7 +285,34 @@ async fn write_character_card_json_replaces_avatar_even_when_metadata_is_unchang
 
     assert_eq!(stored_image.width(), 2);
     assert_eq!(stored_image.height(), 2);
-    assert!(!shallow_index_path(temp.path()).exists());
+}
+
+#[tokio::test]
+async fn cold_character_edit_refreshes_one_entry_without_losing_its_neighbors() {
+    let temp = tempfile::tempdir().expect("create temp dir");
+    let repository = repository_for_root(temp.path()).await;
+    for name in ["Alice", "Bob"] {
+        create_character(&repository, name).await;
+    }
+    repository.find_all(true).await.unwrap();
+
+    let writer = repository_for_root(temp.path()).await;
+    let edited = character_card("Updated", "hello");
+    writer
+        .write_character_card_json("Alice", &edited.to_string(), None, None)
+        .await
+        .unwrap();
+
+    let bytes = fs::read(shallow_index_path(temp.path())).await.unwrap();
+    let snapshot: Value = serde_json::from_slice(&bytes).unwrap();
+    let entries = snapshot["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["signature"]["avatar"], "Bob.png");
+
+    let reader = repository_for_root(temp.path()).await;
+    let characters = reader.find_all(true).await.unwrap();
+    let names: Vec<_> = characters.iter().map(|card| card.name.as_str()).collect();
+    assert_eq!(names, ["Updated", "Bob"]);
 }
 
 #[tokio::test]
