@@ -53,6 +53,29 @@ test('HTTP host preserves raw options, loaded-byte CAS, resource ownership and c
     await assert.rejects(bridge.invoke('register_agent_extension_tool', {}), /not available on server host/);
 });
 
+test('HTTP reader delivers the first bytes before EOF and cancellation releases the response', async t => {
+    const identity = globalThis.__TAURITAVERN_HOST__;
+    const fetch = globalThis.fetch;
+    t.after(() => { globalThis.__TAURITAVERN_HOST__ = identity; globalThis.fetch = fetch; });
+    globalThis.__TAURITAVERN_HOST__ = { kind: 'server', platform: 'browser' };
+    const { createByteStreamService } = await import('../src/tauri/main/services/files/byte-stream-service.js');
+    const { invoke } = await import('../src/tauri-bridge.js');
+    let cancelled = false;
+    const requests = [];
+    globalThis.fetch = async (url, { body }) => {
+        requests.push([url, JSON.parse(body)]);
+        return new Response(new ReadableStream({
+            start(controller) { controller.enqueue(Uint8Array.of(42)); },
+            cancel() { cancelled = true; },
+        }));
+    };
+    const reader = createByteStreamService({ invoke }).createByteStream(31).getReader();
+    assert.deepEqual(await reader.read(), { done: false, value: Uint8Array.of(42) });
+    await reader.cancel();
+    assert.equal(cancelled, true);
+    assert.deepEqual(requests, [['/rpc/stream_bytes', { rid: 31 }]]);
+});
+
 test('browser save policy preserves page and offers full unsaved export', async () => {
     const source = await readFile(new URL('../src/script.js', import.meta.url), 'utf8');
     const policy = source.slice(source.indexOf('async function confirmChatIntegrityOverwrite'), source.indexOf('/** The `chat_metadata`'));

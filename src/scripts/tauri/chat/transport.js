@@ -1,11 +1,11 @@
-import { invoke, isServerEnv } from '../../../tauri-bridge.js';
+import { hasNativeFileReader, invoke, isServerEnv } from '../../../tauri-bridge.js';
 import { stripJsonl } from '../../../tauri/main/kernel/chat-utils.js';
 import {
     characterStemFromAvatarFileName,
     hasCharacterAvatarIdentity,
 } from '../../../tauri/main/services/characters/character-identity.js';
 import { createByteStreamService } from '../../../tauri/main/services/files/byte-stream-service.js';
-import { commitChatMetadata, commitChatPayload } from './commit.js';
+import { captureChatSnapshot, commitChatMetadata, commitChatPayload } from './commit.js';
 import { jsonlStreamToPayload } from './jsonl.js';
 import { loadColdChatPayload } from './cold-swipes.js';
 
@@ -53,11 +53,24 @@ function groupTarget(id) {
 
 async function loadChatPayload(target, allowNotFound) {
     if (isServerEnv()) {
-        const rid = await invoke('open_chat_payload_json', { target, allowNotFound });
-        return rid == null ? [] : new Response(createByteStream(rid)).json();
+        const opened = await invoke('open_chat_payload_json', { target, allowNotFound }, { withVersion: true });
+        const payload = opened ? await new Response(createByteStream(opened.readerId)).json() : [];
+        return captureChatSnapshot(target, payload, opened?.version ?? null);
     }
+    const digest = hasNativeFileReader() ? (await import('../../../lib.js')).sha256.create() : undefined;
     const rid = await invoke('open_chat_payload_jsonl', { target, allowNotFound });
-    return rid === null ? [] : jsonlStreamToPayload(createByteStream(rid));
+    if (rid === null) return captureChatSnapshot(target, [], null);
+    let stream = createByteStream(rid);
+    let size = 0;
+    if (digest) {
+        stream = stream.pipeThrough(new TransformStream({ transform(bytes, controller) {
+            digest.update(bytes);
+            size += bytes.byteLength;
+            controller.enqueue(bytes);
+        } }));
+    }
+    const payload = await jsonlStreamToPayload(stream);
+    return captureChatSnapshot(target, payload, digest && { byte_len: size, sha256: digest.hex() });
 }
 
 export async function loadCharacterChatPayload({ characterName, avatarUrl, fileName, allowNotFound = false, coldSwipes = false }) {

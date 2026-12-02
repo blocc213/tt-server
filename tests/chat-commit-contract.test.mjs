@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { commitChatMetadata, commitChatPayload } from '../src/scripts/tauri/chat/commit.js';
+import { acceptColdChatPayload, releaseCurrentSwipeSource } from '../src/scripts/tauri/chat/cold-swipes.js';
+import { loadCharacterChatPayload } from '../src/scripts/tauri/chat/transport.js';
 import { jsonResponse } from '../src/tauri/main/http-utils.js';
 import { stripJsonl } from '../src/tauri/main/kernel/chat-utils.js';
 import { createRouteRegistry } from '../src/tauri/main/router.js';
@@ -279,4 +281,56 @@ test('cold commit captures source references before asynchronous transport', asy
         assert.equal(message.tt_swipe_cold.sourceId, 7);
         assert.equal(message.mes, 'active');
     } finally { restore(); }
+});
+
+test('record patches use the accepted read, capture nested edits and advance to sent bytes only', async t => {
+    const target = { ...TARGET, fileName: 'patch' };
+    const address = { characterName: target.characterId, fileName: target.fileName };
+    const version = n => ({ byte_len: n, sha256: String(n).repeat(64) });
+    const original = [{}, { extra: { x: 0 } }, { mes: 'keep' }, { mes: 'delete' }];
+    const wire = [];
+    let opens = 0;
+    let finishes = 0;
+    const fetch = globalThis.fetch;
+    const restore = installRuntime(HOSTS.server, () => {});
+    t.after(() => { releaseCurrentSwipeSource(); globalThis.fetch = fetch; restore(); });
+    globalThis.fetch = async (url, { body }) => {
+        if (url.endsWith('/open_chat_payload_json')) {
+            return Response.json(++opens, { headers: { 'x-tauritavern-chat-version': JSON.stringify(version(opens)) } });
+        }
+        if (url.endsWith('/stream_bytes')) return Response.json(original);
+        if (url.endsWith('/begin_chat_commit')) {
+            wire.push({ begin: JSON.parse(body), chunks: [] });
+            return Response.json({ sessionId: 'save', maxFrameBytes: 64 });
+        }
+        if (url.endsWith('/append_chat_commit_chunk')) {
+            wire.at(-1).chunks.push(body);
+            return Response.json(Buffer.concat(wire.at(-1).chunks).length);
+        }
+        if (url.endsWith('/finish_chat_commit')) return Response.json({ version: version(++finishes + 2) });
+        throw Error(`unexpected ${url}`);
+    };
+    const data = await loadCharacterChatPayload(address);
+    const header = data.shift();
+    acceptColdChatPayload(data);
+    await loadCharacterChatPayload(address); // background read refreshed the legacy target cache
+    data[0].extra.x = 1;
+    data.pop();
+    const save = () => commitChatPayload({ target, payload: [header, ...data], force: false, commitReason: 'mutation' });
+    const pending = save();
+    data[0].extra.x = 2;
+    data.push({ mes: 'appended' });
+    await pending;
+    await save();
+    await save();
+    const edit = (at, remove, insertCount) => ({ at, remove, insertCount });
+    assert.deepEqual(wire.map(w => w.begin.version), [version(1), version(3), version(4)]);
+    assert.deepEqual(wire.map(w => w.begin.operation), [
+        { kind: 'recordPatch', edits: [edit(1, 1, 1), edit(3, 1, 0)] },
+        { kind: 'recordPatch', edits: [edit(1, 1, 1), edit(3, 0, 1)] },
+        { kind: 'recordPatch', edits: [] },
+    ]);
+    assert.deepEqual(wire.map(w => Buffer.concat(w.chunks).toString()), [
+        '{"extra":{"x":1}}', '{"extra":{"x":2}}\n{"mes":"appended"}', '',
+    ]);
 });

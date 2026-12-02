@@ -1,6 +1,7 @@
 import { invoke } from '../../../tauri-bridge.js';
 import { createByteStreamService } from '../../../tauri/main/services/files/byte-stream-service.js';
 import { jsonlStreamToPayload } from './jsonl.js';
+import { acceptChatSnapshot, captureChatSnapshot, discardChatSnapshot } from './commit.js';
 
 const { createByteStream } = createByteStreamService({ invoke });
 const pendingSources = new WeakMap();
@@ -24,12 +25,14 @@ function closeSource(sourceId) {
 }
 
 export function releaseCurrentSwipeSource() {
+    acceptChatSnapshot(undefined);
     const previous = currentSource;
     currentSource = undefined;
     closeSource(previous);
 }
 
 export function acceptColdChatPayload(payload) {
+    acceptChatSnapshot(payload);
     const next = pendingSources.get(payload);
     pendingSources.delete(payload);
     const previous = currentSource;
@@ -38,6 +41,7 @@ export function acceptColdChatPayload(payload) {
 }
 
 export function discardColdChatPayload(payload) {
+    discardChatSnapshot(payload);
     const source = pendingSources.get(payload);
     pendingSources.delete(payload);
     closeSource(source);
@@ -45,7 +49,7 @@ export function discardColdChatPayload(payload) {
 
 export async function loadColdChatPayload(target, allowNotFound) {
     const opened = await invoke('open_cold_chat', { target, allowNotFound });
-    if (!opened) return [];
+    if (!opened) return captureChatSnapshot(target, [], null);
     try {
         const payload = await jsonlStreamToPayload(createByteStream(opened.readerId));
         if (payload.some((record, index) => index > 0 && record.tt_swipe_cold)) {
@@ -53,7 +57,7 @@ export async function loadColdChatPayload(target, allowNotFound) {
         } else {
             closeSource(opened.sourceId);
         }
-        return payload;
+        return captureChatSnapshot(target, payload, opened.version, pendingSources.has(payload));
     } catch (error) {
         closeSource(opened.sourceId);
         throw error;
@@ -86,21 +90,4 @@ export async function hydrateMessageSwipes(message) {
         }
     }
     delete message.tt_swipe_cold;
-}
-
-/** The capture runs synchronously alongside JSON serialization; one commit has one opened source. */
-export function coldSourceForPayload(payload) {
-    let sourceId;
-    for (let index = 1; index < payload.length; index++) {
-        const reference = payload[index].tt_swipe_cold;
-        if (!reference) continue;
-        if (!Number.isInteger(reference.sourceId) || reference.sourceId < 0) {
-            throw new Error('Cold swipe message has no source');
-        }
-        if (sourceId !== undefined && sourceId !== reference.sourceId) {
-            throw new Error('Cannot save a chat with mixed cold swipe sources');
-        }
-        sourceId = reference.sourceId;
-    }
-    return sourceId;
 }

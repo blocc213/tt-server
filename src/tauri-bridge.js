@@ -57,7 +57,10 @@ const loadedChatVersions = new Map();
 const chatCommitTargets = new Map();
 const serverResources = new Set();
 let clientId;
-const targetKey = target => target.kind === 'group' ? `group:${target.chatId}` : `character:${target.characterId}/${target.fileName}`;
+export const chatTargetKey = target => JSON.stringify(target.kind === 'group' ? [target.chatId] : [target.characterId, target.fileName]);
+
+// Native JSONL readers expose physical file bytes; emulated hosts may reserialize records.
+export function hasNativeFileReader() { return typeof globalThis.window?.__TAURI_INTERNALS__ !== 'undefined'; }
 
 async function invokeHttp(command, args, options = {}) {
     clientId ??= Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -66,7 +69,7 @@ async function invokeHttp(command, args, options = {}) {
         throw new Error('Agent live projection and browser extension tools are not available on server host; use a native host.');
     }
     if (command === 'begin_chat_commit') {
-        const version = loadedChatVersions.get(targetKey(args.target)) ?? null;
+        const version = Object.hasOwn(args, 'baseVersion') ? args.baseVersion : loadedChatVersions.get(chatTargetKey(args.target)) ?? null;
         args = { ...args, version, isNew: !version, force: args.operation?.force === true };
     }
     const raw = args instanceof ArrayBuffer || ArrayBuffer.isView(args);
@@ -87,6 +90,11 @@ async function invokeHttp(command, args, options = {}) {
         if (response.status === 409 && command.includes('chat_commit')) error.code = 'integrity';
         throw error;
     }
+    if (command === 'stream_bytes') {
+        if (!response.body) throw new Error('Server returned no byte stream');
+        serverResources.delete(args.rid);
+        return response.body;
+    }
     if (response.headers.get('content-type')?.includes('application/octet-stream')) {
         const bytes = await response.arrayBuffer();
         if (command === 'read_bytes' && bytes.byteLength === 0) serverResources.delete(args.rid);
@@ -95,12 +103,18 @@ async function invokeHttp(command, args, options = {}) {
     const result = response.status === 204 ? undefined : await response.json();
     if (command === 'open_cold_chat' || command === 'open_chat_payload_json') {
         const header = response.headers.get('x-tauritavern-chat-version');
-        loadedChatVersions.set(targetKey(args.target), header ? JSON.parse(header) : result?.version ?? null);
+        const version = header ? JSON.parse(header) : result?.version ?? null;
+        loadedChatVersions.set(chatTargetKey(args.target), version);
+        if (command === 'open_chat_payload_json' && options.withVersion && result != null) {
+            serverResources.add(result);
+            return { readerId: result, version };
+        }
+        if (command === 'open_cold_chat' && result) result.version = version;
     }
     if (command === 'begin_chat_commit') chatCommitTargets.set(result.sessionId, args.target);
     if (command === 'finish_chat_commit') {
         const target = chatCommitTargets.get(args.sessionId);
-        if (target && result?.version) loadedChatVersions.set(targetKey(target), result.version);
+        if (target && result?.version) loadedChatVersions.set(chatTargetKey(target), result.version);
         chatCommitTargets.delete(args.sessionId);
     }
     if (command === 'abort_chat_commit') chatCommitTargets.delete(args.sessionId);

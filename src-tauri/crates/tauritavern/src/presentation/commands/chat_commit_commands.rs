@@ -8,7 +8,9 @@ use crate::presentation::commands::chunk_body::{chunk_bytes_from_request, commit
 use crate::presentation::errors::CommandError;
 use tt_application::dto::chat_history_dto::{ChatHistoryLocator, CurrentCommitReason};
 use tt_contracts::byte_commit::CommitBegin;
-use tt_ports::repositories::chat_commit_repository::ChatCommitOperation;
+use tt_ports::repositories::chat_commit_repository::{
+    ChatCommitOperation, ChatPayloadPrecondition, ChatPayloadVersion, RecordEdit,
+};
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -17,6 +19,9 @@ pub enum ChatCommitOperationDto {
         force: bool,
         #[serde(rename = "coldSourceId")]
         cold_source_id: Option<ResourceId>,
+    },
+    RecordPatch {
+        edits: Vec<RecordEdit>,
     },
     Metadata,
     MetadataExtension {
@@ -28,6 +33,8 @@ pub enum ChatCommitOperationDto {
 pub async fn begin_chat_commit<R: Runtime>(
     target: ChatHistoryLocator,
     operation: ChatCommitOperationDto,
+    base_version: Option<ChatPayloadVersion>,
+    is_new: Option<bool>,
     webview: Webview<R>,
     app_state: State<'_, Arc<AppState>>,
 ) -> Result<CommitBegin, CommandError> {
@@ -41,15 +48,25 @@ pub async fn begin_chat_commit<R: Runtime>(
                 .map(|id| super::chat_swipe_commands::commit_source(&webview, id))
                 .transpose()?,
         },
+        ChatCommitOperationDto::RecordPatch { edits } => ChatCommitOperation::RecordPatch { edits },
         ChatCommitOperationDto::Metadata => ChatCommitOperation::Metadata,
         ChatCommitOperationDto::MetadataExtension { namespace } => {
             ChatCommitOperation::MetadataExtension { namespace }
         }
     };
+    let precondition = if matches!(operation, ChatCommitOperation::Payload { force: true, .. }) {
+        ChatPayloadPrecondition::Overwrite
+    } else if let Some(version) = base_version {
+        ChatPayloadPrecondition::MatchesVersion(version)
+    } else if is_new == Some(true) {
+        ChatPayloadPrecondition::MustNotExist
+    } else {
+        ChatPayloadPrecondition::IntegritySlug
+    };
     app_state
         .services
         .chat_commit_service
-        .begin(target, operation)
+        .begin_with_precondition(target, operation, precondition)
         .await
         .map_err(Into::into)
 }
@@ -76,13 +93,13 @@ pub async fn finish_chat_commit(
     expected_size: u64,
     commit_reason: CurrentCommitReason,
     app_state: State<'_, Arc<AppState>>,
-) -> Result<(), CommandError> {
-    app_state
+) -> Result<serde_json::Value, CommandError> {
+    let committed = app_state
         .services
         .chat_commit_service
-        .finish(&session_id, expected_size, commit_reason)
-        .await
-        .map_err(Into::into)
+        .finish_versioned(&session_id, expected_size, commit_reason)
+        .await?;
+    Ok(serde_json::json!({ "version": committed.version }))
 }
 
 #[tauri::command]

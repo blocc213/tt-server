@@ -17,43 +17,12 @@ use tt_ports::repositories::chat_commit_repository::{
 use super::integrity::verify_integrity_match;
 use super::{ContentSignature, FileChatRepository};
 
-// Keep digest semantics deterministic in unit tests; production only hashes on hardware backends.
-#[cfg(test)]
-fn new_content_hasher() -> Option<Sha256> {
-    Some(Sha256::new())
-}
-
-#[cfg(all(not(test), target_arch = "aarch64", not(target_os = "windows")))]
-fn new_content_hasher() -> Option<Sha256> {
-    std::arch::is_aarch64_feature_detected!("sha2").then(Sha256::new)
-}
-
-#[cfg(all(not(test), any(target_arch = "x86", target_arch = "x86_64")))]
-fn new_content_hasher() -> Option<Sha256> {
-    (std::arch::is_x86_feature_detected!("sha")
-        && std::arch::is_x86_feature_detected!("sse2")
-        && std::arch::is_x86_feature_detected!("ssse3")
-        && std::arch::is_x86_feature_detected!("sse4.1"))
-    .then(Sha256::new)
-}
-
-#[cfg(all(
-    not(test),
-    not(any(
-        all(target_arch = "aarch64", not(target_os = "windows")),
-        target_arch = "x86",
-        target_arch = "x86_64"
-    ))
-))]
-fn new_content_hasher() -> Option<Sha256> {
-    None
-}
-
 pub(super) struct CommitMetadata {
     target: ChatCommitTarget,
     target_path: PathBuf,
     operation: ChatCommitOperation,
-    content_hasher: Option<(u64, Sha256)>,
+    payload_hasher: Sha256,
+    signature_epoch: Option<u64>,
     precondition: ChatPayloadPrecondition,
 }
 
@@ -104,7 +73,8 @@ impl FileChatRepository {
         publish_path: &Path,
         force: bool,
         cold_source: Option<ColdSwipeCommitSource>,
-        content_hasher: Option<(u64, Sha256)>,
+        payload_hasher: Sha256,
+        signature_epoch: Option<u64>,
         precondition: &ChatPayloadPrecondition,
     ) -> Result<ChatPayloadVersion, DomainError> {
         let CommitStage {
@@ -125,12 +95,11 @@ impl FileChatRepository {
             parse_header_integrity(&header)?
         };
 
-        let expands_cold_swipes = cold_source.is_some();
         let (file, completed_path, size, digest) = if let Some(cold) = cold_source {
             drop(file);
             let restored = cold
                 .source
-                .restore_payload(cold.id, &path, publish_path, content_hasher.is_some())
+                .restore_payload(cold.id, &path, publish_path)
                 .await?;
             let file = fs::OpenOptions::new()
                 .write(true)
@@ -144,22 +113,17 @@ impl FileChatRepository {
                 })?;
             (file, publish_path, restored.size, restored.sha256)
         } else {
-            (file, path.as_path(), accepted_offset, None)
-        };
-        let content_signature = content_hasher.map(|(epoch, hasher)| {
-            let sha256 = if expands_cold_swipes {
-                digest.expect("cold restoration computes the requested digest")
-            } else {
-                hasher.finalize().into()
-            };
             (
-                epoch,
-                ContentSignature {
-                    byte_len: size,
-                    sha256,
-                },
+                file,
+                path.as_path(),
+                accepted_offset,
+                payload_hasher.finalize().into(),
             )
-        });
+        };
+        let signature = ContentSignature {
+            byte_len: size,
+            sha256: digest,
+        };
 
         let _write_guard = self.acquire_payload_mutation_lock(target_path).await;
         check_precondition(target_path, precondition).await?;
@@ -168,12 +132,13 @@ impl FileChatRepository {
             verify_integrity_match(existing_integrity.as_deref(), incoming_integrity.as_deref())?;
         }
         persist_file(file, completed_path, target_path).await?;
-        if let Some((epoch, signature)) = content_signature {
+        if let Some(epoch) = signature_epoch {
             self.record_current_content_signature(target_path, epoch, signature)
                 .await;
         }
-        read_payload_version(target_path).await?.ok_or_else(|| {
-            DomainError::InternalError("Committed chat disappeared before versioning".into())
+        Ok(ChatPayloadVersion {
+            byte_len: size,
+            sha256_hex: sha256_hex(&digest),
         })
     }
 }
@@ -236,6 +201,14 @@ impl ChatCommitRepository for FileChatRepository {
         operation: ChatCommitOperation,
         precondition: ChatPayloadPrecondition,
     ) -> Result<CommitBegin, DomainError> {
+        if let ChatCommitOperation::RecordPatch { edits } = &operation {
+            if !matches!(precondition, ChatPayloadPrecondition::MatchesVersion(_)) {
+                return Err(DomainError::InvalidData(
+                    "Record patch requires a base version".into(),
+                ));
+            }
+            super::record_patch::validate_edits(edits)?;
+        }
         let target_path = self.resolve_chat_commit_target(&target).await?;
         if let Some(parent) = target_path.parent() {
             fs::create_dir_all(parent).await.map_err(|error| {
@@ -246,26 +219,24 @@ impl ChatCommitRepository for FileChatRepository {
                 ))
             })?;
         }
-        let should_hash = self
-            .backup_policy
-            .try_read()
-            .is_ok_and(|policy| policy.automatic_enabled && !policy.history_disabled());
-        let content_hasher =
-            if should_hash && matches!(operation, ChatCommitOperation::Payload { .. }) {
-                match new_content_hasher() {
-                    Some(hasher) => Some((self.current_content_signature_epoch().await, hasher)),
-                    None => None,
-                }
-            } else {
-                None
-            };
+        let cache_signature = matches!(operation, ChatCommitOperation::Payload { .. })
+            && self
+                .backup_policy
+                .try_read()
+                .is_ok_and(|policy| policy.automatic_enabled && !policy.history_disabled());
+        let signature_epoch = if cache_signature {
+            Some(self.current_content_signature_epoch().await)
+        } else {
+            None
+        };
         self.chat_commit_sessions
             .begin(CommitMetadata {
                 target,
                 target_path,
                 operation,
                 precondition,
-                content_hasher,
+                payload_hasher: Sha256::new(),
+                signature_epoch,
             })
             .await
     }
@@ -293,9 +264,8 @@ impl ChatCommitRepository for FileChatRepository {
                         cold_source: None,
                         ..
                     }
-                ) && let Some((_, hasher)) = metadata.content_hasher.as_mut()
-                {
-                    hasher.update(bytes);
+                ) {
+                    metadata.payload_hasher.update(bytes);
                 }
             })
             .await
@@ -313,7 +283,8 @@ impl ChatCommitRepository for FileChatRepository {
                     target,
                     target_path,
                     operation,
-                    content_hasher,
+                    payload_hasher,
+                    signature_epoch,
                     precondition,
                 } = metadata;
                 let stage_path = stage.path.clone();
@@ -326,10 +297,33 @@ impl ChatCommitRepository for FileChatRepository {
                             &publish_path,
                             force,
                             cold_source,
-                            content_hasher,
+                            payload_hasher,
+                            signature_epoch,
                             &precondition,
                         )
                         .await?
+                    }
+                    ChatCommitOperation::RecordPatch { edits } => {
+                        let ChatPayloadPrecondition::MatchesVersion(base) = precondition else {
+                            unreachable!("validated at begin")
+                        };
+                        drop(stage.file);
+                        let guard = self.acquire_payload_mutation_lock(&target_path).await;
+                        let path = target_path.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let _guard = guard;
+                            super::record_patch::publish(
+                                &path,
+                                &stage_path,
+                                &publish_path,
+                                &edits,
+                                base,
+                            )
+                        })
+                        .await
+                        .map_err(|error| {
+                            DomainError::InternalError(format!("Chat patch task failed: {error}"))
+                        })??
                     }
                     ChatCommitOperation::Metadata => {
                         drop(stage.file);
@@ -421,10 +415,12 @@ pub(super) async fn check_precondition(
     if matches {
         Ok(())
     } else {
-        Err(DomainError::Conflict(
-            "Chat changed since it was loaded; reload or explicitly overwrite".into(),
-        ))
+        Err(version_conflict())
     }
+}
+
+pub(super) fn version_conflict() -> DomainError {
+    DomainError::Conflict("Chat changed since it was loaded; reload or explicitly overwrite".into())
 }
 
 pub(super) fn sha256_hex(digest: &[u8]) -> String {

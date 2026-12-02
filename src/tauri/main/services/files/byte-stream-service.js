@@ -1,4 +1,5 @@
 // @ts-check
+import { isServerEnv } from '../../../../tauri-bridge.js';
 import { readByteResponse } from '../../kernel/byte-protocol.js';
 
 /**
@@ -9,9 +10,12 @@ export function createByteStreamService({ invoke }) {
         throw new Error('Tauri invoke API is unavailable');
     }
 
-    /** @param {number} rid A host byte resource, drained with `read_bytes`. */
+    /** @param {number} rid */
     function createByteStream(rid) {
         let closed = false;
+        const request = isServerEnv() ? new AbortController() : null;
+        /** @type {ReadableStreamDefaultReader<Uint8Array> | undefined} */
+        let reader;
 
         async function closeOnce() {
             if (closed) {
@@ -29,6 +33,18 @@ export function createByteStreamService({ invoke }) {
                 }
 
                 try {
+                    if (request) {
+                        if (!reader) {
+                            const body = /** @type {ReadableStream<Uint8Array>} */ (await invoke('stream_bytes', { rid }, { signal: request.signal }));
+                            if (closed) { await body.cancel(); return; }
+                            reader = body.getReader();
+                        }
+                        const { done, value } = await reader.read();
+                        if (closed) return;
+                        if (done) { closed = true; controller.close(); }
+                        else controller.enqueue(value);
+                        return;
+                    }
                     const bytes = readByteResponse(await invoke('read_bytes', { rid }));
                     if (closed) return;
                     if (bytes.byteLength === 0) {
@@ -48,6 +64,8 @@ export function createByteStreamService({ invoke }) {
                 }
             },
             async cancel() {
+                request?.abort();
+                if (reader) { closed = true; await reader.cancel(); return; }
                 await closeOnce();
             },
         });

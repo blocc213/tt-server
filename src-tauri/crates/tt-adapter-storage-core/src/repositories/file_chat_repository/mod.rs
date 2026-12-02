@@ -28,6 +28,7 @@ mod paths;
 mod payload;
 mod payload_reader;
 mod recent_selection;
+mod record_patch;
 mod repository_impl;
 mod summary;
 mod windowed_payload;

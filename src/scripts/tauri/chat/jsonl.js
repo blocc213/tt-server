@@ -11,7 +11,7 @@ function trimJsonWhitespaceRange(value, start = 0) {
     return [start, end];
 }
 
-function assertHeader(header) {
+export function assertHeader(header) {
     const metadata = header.chat_metadata;
     if (!metadata || !Object.hasOwn(metadata, 'integrity')) return;
 
@@ -76,6 +76,42 @@ export function serializeChatPayload(payload) {
     }
 
     return records;
+}
+
+// Keep ordered matching records. Index the unmatched middle only; appends and
+// single splices need no lookup table. Duplicate records are consumed in order.
+export function diffRecords(base, next) {
+    let at = 0;
+    let oldEnd = base.length;
+    let newEnd = next.length;
+    while (at < oldEnd && at < newEnd && base[at] === next[at]) at++;
+    while (oldEnd > at && newEnd > at && base[oldEnd - 1] === next[newEnd - 1]) { oldEnd--; newEnd--; }
+    const edits = [];
+    const inserted = [];
+    let start = at;
+    function splice(oldIndex, newIndex) {
+        if (at !== oldIndex || start !== newIndex) {
+            edits.push({ at, remove: oldIndex - at, insertCount: newIndex - start });
+            for (let i = start; i < newIndex; i++) inserted.push(next[i]);
+        }
+        at = oldIndex + 1;
+        start = newIndex + 1;
+    }
+    if (oldEnd > at && newEnd > at && (oldEnd - at > 1 || newEnd - at > 1)) {
+        const positions = new Map();
+        for (let i = oldEnd - 1; i >= at; i--) {
+            const indices = positions.get(base[i]);
+            if (indices) indices.push(i);
+            else positions.set(base[i], [i]);
+        }
+        for (let i = start; i < newEnd; i++) {
+            const indices = positions.get(next[i]);
+            while (indices?.length && indices.at(-1) < at) indices.pop();
+            if (indices?.length) splice(indices.pop(), i);
+        }
+    }
+    splice(oldEnd, newEnd);
+    return { edits, inserted };
 }
 
 export function payloadToJsonl(payload) {

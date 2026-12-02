@@ -238,16 +238,14 @@ fn restore(fields: &Fields<'_>, original: &[u8], output: &mut impl Write) -> io:
 struct Output {
     file: BufWriter<File>,
     size: u64,
-    hasher: Option<Sha256>,
+    hasher: Sha256,
 }
 
 impl Write for Output {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let n = self.file.write(bytes)?;
         self.size += n as u64;
-        if let Some(hasher) = &mut self.hasher {
-            hasher.update(&bytes[..n]);
-        }
+        self.hasher.update(&bytes[..n]);
         Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -286,7 +284,6 @@ impl ChatSwipeSource for FileSwipeSource {
         source_id: u32,
         input: &Path,
         output: &Path,
-        hash: bool,
     ) -> Result<RestoredChatPayload, DomainError> {
         let input = input.to_owned();
         let output = output.to_owned();
@@ -301,7 +298,7 @@ impl ChatSwipeSource for FileSwipeSource {
                         .open(output)?,
                 ),
                 size: 0,
-                hasher: hash.then(Sha256::new),
+                hasher: Sha256::new(),
             };
             let mut line = Vec::new();
             let mut original = Vec::new();
@@ -331,7 +328,7 @@ impl ChatSwipeSource for FileSwipeSource {
             output.flush()?;
             Ok::<_, io::Error>(RestoredChatPayload {
                 size: output.size,
-                sha256: output.hasher.map(|v| v.finalize().into()),
+                sha256: output.hasher.finalize().into(),
             })
         })
         .await

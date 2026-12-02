@@ -3310,7 +3310,9 @@ async fn commit_with_precondition(
     let session = repository
         .begin_with_precondition(target, operation, precondition)
         .await?;
-    repository.append(&session.session_id, 0, bytes).await?;
+    if !bytes.is_empty() {
+        repository.append(&session.session_id, 0, bytes).await?;
+    }
     repository
         .finish(&session.session_id, bytes.len() as u64)
         .await
@@ -3362,6 +3364,10 @@ async fn versioned_commits_reject_same_header_stale_writes_for_all_operations() 
     assert_ne!(loaded.version, current.version);
     for (operation, bytes) in [
         (payload(), first.as_slice()),
+        (
+            ChatCommitOperation::RecordPatch { edits: vec![] },
+            b"".as_slice(),
+        ),
         (ChatCommitOperation::Metadata, b"{}".as_slice()),
         (
             ChatCommitOperation::MetadataExtension {
@@ -3488,4 +3494,67 @@ async fn versioned_open_retains_loaded_revision_after_path_replacement() {
     ));
     drop(reader);
     drop(projection);
+}
+
+#[tokio::test]
+async fn record_patch_preserves_bytes_and_rejects_invalid_publications() {
+    use tt_ports::repositories::chat_commit_repository::{
+        ChatPayloadPrecondition as P, RecordEdit,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let repository = setup_repository(temp.path()).await;
+    let target = character_target("alice", "record-patch");
+    let original = b"\xef\xbb\xbf{\"chat_metadata\":{\"integrity\":\"a\"}}\r\n \t\r\n{ \"n\":1.00 }\r\n{\"old\":1}\n{}";
+    commit_payload_bytes(&repository, target.clone(), original, false)
+        .await
+        .unwrap();
+    let base = repository.read_version(&target).await.unwrap().unwrap();
+    let edit = |at, remove, insert_count| RecordEdit {
+        at,
+        remove,
+        insert_count,
+    };
+    let patch = |edits| ChatCommitOperation::RecordPatch { edits };
+    for (edits, records) in [
+        (vec![edit(0, 1, 1)], b"{}".as_slice()), // changes identity
+        (vec![edit(1, 1, 1)], b"null".as_slice()),
+        (vec![edit(1, 0, 1)], b"{}\n{}".as_slice()),
+        (vec![edit(1, 0, 2)], b"{}".as_slice()),
+        (vec![edit(3, 2, 0)], b"".as_slice()),
+        (vec![edit(3, 1, 0), edit(2, 1, 0)], b"".as_slice()),
+        (vec![edit(0, 4, 0)], b"".as_slice()),
+    ] {
+        assert!(
+            commit_with_precondition(
+                &repository,
+                target.clone(),
+                patch(edits),
+                P::MatchesVersion(base.clone()),
+                records
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            repository
+                .get_chat_payload_bytes("alice", "record-patch")
+                .await
+                .unwrap(),
+            original
+        );
+    }
+    let published = commit_with_precondition(
+        &repository,
+        target.clone(),
+        patch(vec![edit(2, 1, 1), edit(4, 0, 1)]),
+        P::MatchesVersion(base),
+        b"{\"new\":1}\n{\"tail\":1}",
+    )
+    .await
+    .unwrap();
+    assert_eq!(repository.get_chat_payload_bytes("alice", "record-patch").await.unwrap(), b"\xef\xbb\xbf{\"chat_metadata\":{\"integrity\":\"a\"}}\r\n \t\r\n{ \"n\":1.00 }\r\n{\"new\":1}\n{}\n{\"tail\":1}");
+    assert_eq!(
+        repository.read_version(&target).await.unwrap(),
+        Some(published.version)
+    );
 }

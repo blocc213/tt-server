@@ -17,7 +17,6 @@ pub trait ChatSwipeSource: Send + Sync {
         source_id: u32,
         input: &Path,
         output: &Path,
-        hash: bool,
     ) -> Result<RestoredChatPayload, DomainError>;
 }
 
@@ -27,6 +26,15 @@ pub struct ColdSwipeCommitSource {
     pub source: Arc<dyn ChatSwipeSource>,
 }
 
+/// A splice in original logical record coordinates (header = 0).
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordEdit {
+    pub at: usize,
+    pub remove: usize,
+    pub insert_count: usize,
+}
+
 /// What the staged JSON changes. Transport and publication share one lifecycle.
 pub enum ChatCommitOperation {
     /// Replace the complete JSONL, optionally restoring unloaded swipe content.
@@ -34,15 +42,20 @@ pub enum ChatCommitOperation {
         force: bool,
         cold_source: Option<ColdSwipeCommitSource>,
     },
+    RecordPatch {
+        edits: Vec<RecordEdit>,
+    },
     /// Replace `chat_metadata` on an existing file, retaining header fields and body bytes.
     Metadata,
     /// Set one namespace on the latest disk metadata; a staged JSON null deletes it.
-    MetadataExtension { namespace: String },
+    MetadataExtension {
+        namespace: String,
+    },
 }
 
 pub struct RestoredChatPayload {
     pub size: u64,
-    pub sha256: Option<[u8; 32]>,
+    pub sha256: [u8; 32],
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -57,9 +70,10 @@ pub enum ChatCommitTarget {
 }
 
 /// Revision of the stored JSONL bytes, independent of its integrity header.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct ChatPayloadVersion {
     pub byte_len: u64,
+    #[serde(rename = "sha256")]
     pub sha256_hex: String,
 }
 

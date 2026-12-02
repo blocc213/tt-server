@@ -30,25 +30,6 @@ impl ChatCommitService {
         }
     }
 
-    pub async fn begin(
-        &self,
-        locator: ChatHistoryLocator,
-        operation: ChatCommitOperation,
-    ) -> Result<CommitBegin, ApplicationError> {
-        validate_chat_history_locator(&locator)?;
-        if let ChatCommitOperation::MetadataExtension { namespace } = &operation
-            && namespace.trim().is_empty()
-        {
-            return Err(ApplicationError::ValidationError(
-                "namespace is required".into(),
-            ));
-        }
-        Ok(self
-            .repository
-            .begin(target_from_locator(locator), operation)
-            .await?)
-    }
-
     pub async fn open_payload_jsonl(
         &self,
         locator: ChatHistoryLocator,
@@ -157,17 +138,6 @@ impl ChatCommitService {
         bytes: &[u8],
     ) -> Result<u64, ApplicationError> {
         Ok(self.repository.append(session_id, offset, bytes).await?)
-    }
-
-    pub async fn finish(
-        &self,
-        session_id: &str,
-        expected_size: u64,
-        commit_reason: CurrentCommitReason,
-    ) -> Result<(), ApplicationError> {
-        self.finish_versioned(session_id, expected_size, commit_reason)
-            .await?;
-        Ok(())
     }
 
     pub async fn finish_versioned(

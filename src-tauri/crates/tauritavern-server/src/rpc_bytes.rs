@@ -7,10 +7,10 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use tt_ports::repositories::chat_commit_repository::{ChatCommitOperation, ColdSwipeCommitSource};
 
-fn binary(bytes: Vec<u8>) -> Response {
+fn binary(bytes: impl Into<Body>) -> Response {
     (
         [(http::header::CONTENT_TYPE, "application/octet-stream")],
-        Body::from(bytes),
+        bytes.into(),
     )
         .into_response()
 }
@@ -70,6 +70,7 @@ async fn run(
                 .await?,
         ),
         "read_bytes" => binary(resources.read(owner, arg(args, "rid")?).await?),
+        "stream_bytes" => binary(resources.stream(owner, arg(args, "rid")?)?),
         "close_resource" => {
             resources.close(owner, arg(args, "rid")?);
             json_response(())?
@@ -191,6 +192,9 @@ async fn run(
                         })
                         .transpose()?,
                 },
+                Some("recordPatch") => ChatCommitOperation::RecordPatch {
+                    edits: arg(&operation, "edits")?,
+                },
                 Some("metadata") => ChatCommitOperation::Metadata,
                 Some("metadataExtension") => ChatCommitOperation::MetadataExtension {
                     namespace: arg(&operation, "namespace")?,
@@ -203,7 +207,11 @@ async fn run(
             };
             let precondition = crate::chat::precondition(
                 force,
-                opt_arg(args, "version")?,
+                if args.get("baseVersion").is_some() {
+                    opt_arg(args, "baseVersion")?
+                } else {
+                    opt_arg(args, "version")?
+                },
                 opt_arg(args, "isNew")?.unwrap_or(false),
             )?;
             let begin = s

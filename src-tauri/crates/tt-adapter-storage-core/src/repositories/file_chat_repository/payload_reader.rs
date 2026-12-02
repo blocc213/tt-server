@@ -271,7 +271,7 @@ impl<R: Read> Read for JsonArrayReader<R> {
     }
 }
 
-fn validate_record(bytes: &[u8], header: bool) -> io::Result<()> {
+pub(super) fn validate_record(bytes: &[u8], header: bool) -> io::Result<()> {
     if header {
         return parse_header_integrity(bytes)
             .map(|_| ())

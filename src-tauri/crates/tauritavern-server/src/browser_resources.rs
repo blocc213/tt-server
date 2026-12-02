@@ -11,13 +11,13 @@ use tt_ports::repositories::chat_commit_repository::ChatSwipeSource;
 pub struct RequestOwner(pub String);
 
 enum Resource {
-    Reader(AsyncMutex<Box<dyn ByteReader>>),
+    Reader(Arc<AsyncMutex<Box<dyn ByteReader>>>),
     Swipes(Arc<dyn ChatSwipeSource>),
 }
 
 #[derive(Default)]
 pub struct BrowserResources {
-    entries: Mutex<HashMap<u32, (String, Arc<Resource>)>>,
+    entries: Mutex<HashMap<u32, (String, Resource)>>,
     commits: Mutex<HashMap<String, String>>,
 }
 impl BrowserResources {
@@ -34,11 +34,11 @@ impl BrowserResources {
                 break id;
             }
         };
-        entries.insert(id, (owner.into(), Arc::new(resource)));
+        entries.insert(id, (owner.into(), resource));
         Ok(id)
     }
     pub fn reader(&self, owner: &str, reader: Box<dyn ByteReader>) -> Result<u32, ServerError> {
-        self.add(owner, Resource::Reader(AsyncMutex::new(reader)))
+        self.add(owner, Resource::Reader(Arc::new(AsyncMutex::new(reader))))
     }
     pub fn swipes(
         &self,
@@ -47,33 +47,61 @@ impl BrowserResources {
     ) -> Result<u32, ServerError> {
         self.add(owner, Resource::Swipes(source))
     }
-    fn get(&self, owner: &str, id: u32) -> Result<Arc<Resource>, ServerError> {
-        self.entries
-            .lock()
-            .get(&id)
-            .filter(|(key, _)| key == owner)
-            .map(|(_, resource)| resource.clone())
-            .ok_or_else(|| ServerError::NotFound("Resource expired; reopen it".into()))
-    }
     pub fn source(&self, owner: &str, id: u32) -> Result<Arc<dyn ChatSwipeSource>, ServerError> {
-        match &*self.get(owner, id)? {
+        let entries = self.entries.lock();
+        match Self::owned(&entries, owner, id)? {
             Resource::Swipes(source) => Ok(source.clone()),
             _ => Err(ServerError::BadRequest(
                 "Resource is not a cold swipe source".into(),
             )),
         }
     }
-    pub async fn read(&self, owner: &str, id: u32) -> Result<Vec<u8>, ServerError> {
-        let resource = self.get(owner, id)?;
-        let Resource::Reader(reader) = &*resource else {
+    fn owned<'a>(
+        entries: &'a HashMap<u32, (String, Resource)>,
+        owner: &str,
+        id: u32,
+    ) -> Result<&'a Resource, ServerError> {
+        entries
+            .get(&id)
+            .filter(|(key, _)| key == owner)
+            .map(|(_, r)| r)
+            .ok_or_else(|| ServerError::NotFound("Resource expired; reopen it".into()))
+    }
+
+    /// Transfer the reader to the HTTP body. EOF, failure and disconnect all drop it.
+    pub fn stream(&self, owner: &str, id: u32) -> Result<axum::body::Body, ServerError> {
+        let mut entries = self.entries.lock();
+        let Resource::Reader(reader) = Self::owned(&entries, owner, id)? else {
             return Err(ServerError::BadRequest(
                 "Resource is not a byte reader".into(),
             ));
         };
-        let mut bytes = vec![0; 512 * 1024];
-        let len = reader.lock().await.read(&mut bytes).await?;
-        bytes.truncate(len);
-        if len == 0 {
+        if Arc::strong_count(reader) != 1 {
+            return Err(ServerError::BadRequest("Byte reader already in use".into()));
+        }
+        let (_, Resource::Reader(reader)) = entries.remove(&id).unwrap() else {
+            unreachable!()
+        };
+        let reader = Arc::into_inner(reader).unwrap().into_inner();
+        Ok(axum::body::Body::from_stream(
+            futures_util::stream::try_unfold(reader, |mut reader| async move {
+                let bytes = read_chunk(&mut *reader).await?;
+                Ok::<_, ServerError>((!bytes.is_empty()).then_some((bytes, reader)))
+            }),
+        ))
+    }
+    pub async fn read(&self, owner: &str, id: u32) -> Result<Vec<u8>, ServerError> {
+        let reader = {
+            let entries = self.entries.lock();
+            let Resource::Reader(reader) = Self::owned(&entries, owner, id)? else {
+                return Err(ServerError::BadRequest(
+                    "Resource is not a byte reader".into(),
+                ));
+            };
+            reader.clone()
+        };
+        let bytes = read_chunk(&mut **reader.lock().await).await?;
+        if bytes.is_empty() {
             self.close(owner, id);
         }
         Ok(bytes)
@@ -117,6 +145,13 @@ impl BrowserResources {
     pub fn forget_commit(&self, kind: &str, id: &str) {
         self.commits.lock().remove(&format!("{kind}:{id}"));
     }
+}
+
+async fn read_chunk(reader: &mut dyn ByteReader) -> Result<Vec<u8>, ServerError> {
+    let mut bytes = vec![0; 512 * 1024];
+    let len = reader.read(&mut bytes).await?;
+    bytes.truncate(len);
+    Ok(bytes)
 }
 
 /// Browser extension callbacks need a bidirectional channel; do not advertise tools that cannot run.
@@ -205,5 +240,12 @@ mod tests {
             .unwrap();
         resources.close_session("a");
         assert!(resources.read("a:tab", rid).await.is_err());
+        let rid = resources
+            .reader("a:tab", Box::new(BytesReader(b"stream")))
+            .unwrap();
+        assert!(resources.stream("b:tab", rid).is_err());
+        let body = resources.stream("a:tab", rid).unwrap();
+        assert!(resources.read("a:tab", rid).await.is_err());
+        assert_eq!(&axum::body::to_bytes(body, 6).await.unwrap()[..], b"stream");
     }
 }
