@@ -68,11 +68,17 @@ pub(super) async fn list_models(
         }
 
         for mut model in page.models {
-            if !model
-                .get("supportedGenerationMethods")
-                .and_then(Value::as_array)
-                .is_some_and(|methods| methods.iter().any(|method| method == "generateContent"))
-            {
+            // Gemini-compatible gateways often omit supportedGenerationMethods.
+            // An absent list cannot exclude a model; only an explicit list that
+            // lacks generateContent marks a non-chat model.
+            let supports_generate = match model.get("supportedGenerationMethods") {
+                None | Some(Value::Null) => true,
+                Some(Value::Array(methods)) => {
+                    methods.iter().any(|method| method == "generateContent")
+                }
+                Some(_) => false,
+            };
+            if !supports_generate {
                 continue;
             }
             let name = model

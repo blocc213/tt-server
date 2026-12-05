@@ -5,7 +5,7 @@ use tokio::sync::{mpsc, watch};
 use tt_adapter_http::HttpClientPool;
 use tt_ports::repositories::chat_completion_repository::{
     AnthropicBetaHeaderMode, ChatCompletionApiConfig, ChatCompletionRepository,
-    ChatCompletionSource,
+    ChatCompletionSource, GenerationCall,
 };
 use tt_ports::user_endpoint_access::UserEndpointGrantRuntime;
 
@@ -31,6 +31,45 @@ fn repository(base_url: String) -> (HttpChatCompletionRepository, ChatCompletion
         aws_bedrock_custom_stream_path: None,
     };
     (HttpChatCompletionRepository::new(pool), config)
+}
+
+#[test]
+fn custom_gemini_describe_request_uses_versioned_model_path() {
+    for (base, expected_path) in [
+        (
+            "https://example.com/proxy/v1beta/",
+            "/proxy/v1beta/models/gemini-test:streamGenerateContent",
+        ),
+        (
+            "https://example.com/proxy/v1",
+            "/proxy/v1/models/gemini-test:streamGenerateContent",
+        ),
+        (
+            "https://example.com/proxy",
+            "/proxy/v1beta/models/gemini-test:streamGenerateContent",
+        ),
+    ] {
+        let (repository, config) = repository(base.into());
+        let payload = json!({
+            "model": "models/gemini-test",
+            "contents": [{"role": "user", "parts": [{"text": "Hi"}]}]
+        });
+        let request = repository
+            .describe_request(
+                ChatCompletionSource::Custom,
+                &config,
+                "/streamGenerateContent",
+                &payload,
+                GenerationCall::GenerateStream,
+            )
+            .unwrap();
+
+        let url = reqwest::Url::parse(&request.http.url).unwrap();
+        assert_eq!(url.path(), expected_path);
+        let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(query.get("alt").map(String::as_str), Some("sse"));
+        assert!(request.body.get("model").is_none());
+    }
 }
 
 #[tokio::test]
@@ -200,6 +239,41 @@ async fn models_pagination_preserves_metadata_and_headers_and_rejects_partial_re
             );
         }
     }
+}
+
+#[tokio::test]
+async fn models_without_supported_generation_methods_are_listed() {
+    let page = json!({
+        "models": [
+            {"name": "models/gemini-4-neon"},
+            {"name": "gemini-4-neon-2"}
+        ]
+    });
+    let (base, server) = upstream(vec![page.to_string()]).await;
+    let (repository, config) = repository(base.clone());
+
+    let result = repository
+        .list_models(ChatCompletionSource::Makersuite, &config)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        result["data"],
+        json!([
+            {"name": "models/gemini-4-neon", "id": "gemini-4-neon"},
+            {"name": "gemini-4-neon-2", "id": "gemini-4-neon-2"}
+        ])
+    );
+    let requests = server.await.unwrap();
+    let target = requests[0]
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap();
+    let url = reqwest::Url::parse(&format!("{base}{target}")).unwrap();
+    assert_eq!(url.path(), "/v1beta/models");
 }
 
 #[tokio::test]

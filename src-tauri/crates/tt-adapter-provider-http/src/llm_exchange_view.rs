@@ -14,7 +14,7 @@ mod wire;
 pub use projection::{project_request_view, project_response_view};
 pub use render::{render_request_readable, render_response_readable};
 pub use stream::merge_stream_events;
-pub use wire::{extract_model, format_endpoint, pretty_json, wire_log_payload};
+pub use wire::{extract_model, format_endpoint, format_request_url, pretty_json, wire_log_payload};
 
 use std::borrow::Cow;
 
@@ -45,9 +45,13 @@ impl<'a> LoggedRequest<'a> {
         body: Cow<'a, Value>,
         http: Option<RequestDescriptionDto>,
     ) -> Self {
+        let endpoint = http
+            .as_ref()
+            .map(|http| format_request_url(&http.url))
+            .unwrap_or_else(|| format_endpoint(base_url, endpoint_path));
         Self {
             source,
-            endpoint: format_endpoint(base_url, endpoint_path),
+            endpoint,
             model: extract_model(payload),
             body: wire_log_payload(body),
             http,

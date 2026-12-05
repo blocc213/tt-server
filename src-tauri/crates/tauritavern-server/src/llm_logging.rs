@@ -1,5 +1,6 @@
 //! Foreground server logs intentionally include complete prompts and responses.
 //! The same redacted exchanges feed the `/llmlog` viewer through `dev_logs`.
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -33,8 +34,9 @@ impl ConsoleChatCompletionRepository {
 struct Exchange<'a> {
     source: ChatCompletionSource,
     config: &'a ChatCompletionApiConfig,
-    endpoint_path: &'a str,
     payload: &'a Value,
+    body: Cow<'a, Value>,
+    endpoint: String,
     started: Instant,
     started_at_ms: i64,
     stream: bool,
@@ -44,15 +46,17 @@ impl<'a> Exchange<'a> {
     fn start(
         source: ChatCompletionSource,
         config: &'a ChatCompletionApiConfig,
-        endpoint_path: &'a str,
         payload: &'a Value,
+        body: Cow<'a, Value>,
+        endpoint: String,
         stream: bool,
     ) -> Self {
         Self {
             source,
             config,
-            endpoint_path,
             payload,
+            body,
+            endpoint,
             started: Instant::now(),
             started_at_ms: chrono::Utc::now().timestamp_millis(),
             stream,
@@ -64,7 +68,7 @@ impl<'a> Exchange<'a> {
         self,
         response: Result<(String, LlmApiRawKindDto), &DomainError>,
     ) -> LlmApiLogEntry {
-        let request = pretty(self.payload, Some(self.config));
+        let request = pretty(&self.body, Some(self.config));
         let (ok, level, error_message, response_raw, response_raw_kind) = match response {
             Ok((body, kind)) => (true, "INFO", None, body, Some(kind)),
             Err(error) => {
@@ -93,7 +97,7 @@ impl<'a> Exchange<'a> {
                 .get("model")
                 .and_then(Value::as_str)
                 .map(str::to_string),
-            endpoint: endpoint(self.config, self.endpoint_path),
+            endpoint: self.endpoint,
             duration_ms: self.started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32,
             stream: self.stream,
             response_readable: error_message
@@ -180,20 +184,37 @@ pub(crate) fn pretty(value: &Value, config: Option<&ChatCompletionApiConfig>) ->
 /// Provider URL without userinfo, query, or fragment: they may carry secrets.
 fn endpoint(config: &ChatCompletionApiConfig, endpoint_path: &str) -> String {
     let base = config.base_url.split(['?', '#']).next().unwrap_or_default();
-    let base = match base.split_once("://") {
+    let path = endpoint_path.split(['?', '#']).next().unwrap_or_default();
+    endpoint_url(config, &format!("{}{}", base.trim_end_matches('/'), path))
+}
+
+fn endpoint_url(config: &ChatCompletionApiConfig, url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    let url = match url.split_once("://") {
         Some((scheme, rest)) => {
             format!("{scheme}://{}", rest.rsplit('@').next().unwrap_or_default())
         }
         None => "[invalid endpoint]".into(),
     };
-    let url = format!(
-        "{}{}",
-        base.trim_end_matches('/'),
-        endpoint_path.split(['?', '#']).next().unwrap_or_default()
-    );
     let mut url = Value::String(url);
     redact(&mut url, Some(config));
     url.as_str().unwrap_or_default().to_string()
+}
+
+/// The described wire request is the one actually sent, so logs use its body
+/// and URL instead of reconstructing them from the provider configuration.
+fn describe_exchange<'a>(
+    repository: &dyn ChatCompletionRepository,
+    source: ChatCompletionSource,
+    config: &ChatCompletionApiConfig,
+    endpoint_path: &str,
+    payload: &'a Value,
+    call: GenerationCall,
+) -> (String, Cow<'a, Value>) {
+    match repository.describe_request(source, config, endpoint_path, payload, call) {
+        Ok(request) => (endpoint_url(config, &request.http.url), request.body),
+        Err(_) => (endpoint(config, endpoint_path), Cow::Borrowed(payload)),
+    }
 }
 
 fn redacted_error(error: &DomainError, config: &ChatCompletionApiConfig) -> String {
@@ -206,18 +227,13 @@ fn redacted_error(error: &DomainError, config: &ChatCompletionApiConfig) -> Stri
     error.as_str().unwrap_or_default().to_string()
 }
 
-fn log_request(
-    source: ChatCompletionSource,
-    config: &ChatCompletionApiConfig,
-    endpoint_path: &str,
-    payload: &Value,
-) {
+fn log_request(exchange: &Exchange<'_>) {
     if !tracing::enabled!(target: "tauritavern_server::llm", tracing::Level::INFO) {
         return;
     }
-    tracing::info!(target: "tauritavern_server::llm", source = source.key(),
-        model = %pretty(payload.get("model").unwrap_or(&serde_json::Value::Null), Some(config)),
-        "Chat Completion request: {}\n{}", endpoint(config, endpoint_path), pretty(payload, Some(config)));
+    tracing::info!(target: "tauritavern_server::llm", source = exchange.source.key(),
+        model = %pretty(exchange.payload.get("model").unwrap_or(&serde_json::Value::Null), Some(exchange.config)),
+        "Chat Completion request: {}\n{}", exchange.endpoint, pretty(&exchange.body, Some(exchange.config)));
 }
 
 fn log_result<T>(
@@ -274,8 +290,16 @@ impl ChatCompletionRepository for ConsoleChatCompletionRepository {
         endpoint_path: &str,
         payload: &Value,
     ) -> Result<ChatCompletionRepositoryGenerateResponse, DomainError> {
-        let exchange = Exchange::start(source, config, endpoint_path, payload, false);
-        log_request(source, config, endpoint_path, payload);
+        let (endpoint, body) = describe_exchange(
+            self.inner.as_ref(),
+            source,
+            config,
+            endpoint_path,
+            payload,
+            GenerationCall::Generate,
+        );
+        let exchange = Exchange::start(source, config, payload, body, endpoint, false);
+        log_request(&exchange);
         let result = self
             .inner
             .generate(source, config, endpoint_path, payload)
@@ -293,8 +317,16 @@ impl ChatCompletionRepository for ConsoleChatCompletionRepository {
         sender: GenerationStreamSender,
         cancel: GenerationCancelReceiver,
     ) -> Result<(), DomainError> {
-        let exchange = Exchange::start(source, config, endpoint_path, payload, true);
-        log_request(source, config, endpoint_path, payload);
+        let (endpoint, body) = describe_exchange(
+            self.inner.as_ref(),
+            source,
+            config,
+            endpoint_path,
+            payload,
+            GenerationCall::GenerateStream,
+        );
+        let exchange = Exchange::start(source, config, payload, body, endpoint, true);
+        log_request(&exchange);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let forward = async move {
             let mut chunks = 0;
@@ -336,8 +368,16 @@ impl ChatCompletionRepository for ConsoleChatCompletionRepository {
         payload: &Value,
         on_delta: &mut (dyn FnMut(ChatCompletionStreamDelta) + Send),
     ) -> Result<ChatCompletionRepositoryGenerateResponse, DomainError> {
-        let exchange = Exchange::start(source, config, endpoint_path, payload, true);
-        log_request(source, config, endpoint_path, payload);
+        let (endpoint, body) = describe_exchange(
+            self.inner.as_ref(),
+            source,
+            config,
+            endpoint_path,
+            payload,
+            GenerationCall::GenerateWithDeltas,
+        );
+        let exchange = Exchange::start(source, config, payload, body, endpoint, true);
+        log_request(&exchange);
         let result = self
             .inner
             .generate_with_deltas(source, config, endpoint_path, payload, on_delta)
