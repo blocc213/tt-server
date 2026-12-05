@@ -13,19 +13,27 @@ pub fn format_endpoint(base_url: &str, endpoint_path: &str) -> String {
         (false, false) => format!("{base}/{path}"),
     };
 
-    let Ok(mut url) = reqwest::Url::parse(&joined) else {
-        return joined;
-    };
-
-    let _ = url.set_username("");
-    let _ = url.set_password(None);
-
-    let formatted = url.to_string();
+    let formatted = format_request_url(&joined);
     if path.is_empty() {
         formatted.trim_end_matches('/').to_string()
     } else {
         formatted
     }
+}
+
+/// The described request URL without userinfo, query, or fragment. Those parts
+/// may carry credentials and are not needed to identify the endpoint.
+pub fn format_request_url(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    let Ok(mut url) = reqwest::Url::parse(url) else {
+        return url.to_string();
+    };
+
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    url.to_string()
 }
 
 pub fn pretty_json(value: &Value) -> String {

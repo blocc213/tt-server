@@ -7,7 +7,7 @@ pub(crate) fn append_google_api_path(
     api_version: &str,
     suffix: &str,
 ) -> Result<Url, DomainError> {
-    let base_url = base_url.trim_end_matches('/');
+    let base_url = base_url.trim().trim_end_matches('/');
     if base_url.ends_with("/v1") || base_url.ends_with("/v1beta") {
         append_endpoint_path(base_url, suffix)
     } else {
@@ -21,17 +21,27 @@ mod tests {
 
     #[test]
     fn google_api_path_keeps_explicit_version_or_adds_default() {
-        assert_eq!(
-            append_google_api_path("https://example.com", "v1beta", "models")
-                .unwrap()
-                .as_str(),
-            "https://example.com/v1beta/models"
-        );
-        assert_eq!(
-            append_google_api_path("https://example.com/v1", "v1beta", "models")
-                .unwrap()
-                .as_str(),
-            "https://example.com/v1/models"
-        );
+        for (base, expected) in [
+            ("https://example.com", "https://example.com/v1beta/models"),
+            (
+                "https://example.com/v1beta",
+                "https://example.com/v1beta/models",
+            ),
+            (
+                "https://example.com/v1beta/",
+                "https://example.com/v1beta/models",
+            ),
+            (
+                "  https://example.com/proxy/v1  ",
+                "https://example.com/proxy/v1/models",
+            ),
+        ] {
+            assert_eq!(
+                append_google_api_path(base, "v1beta", "models")
+                    .unwrap()
+                    .as_str(),
+                expected
+            );
+        }
     }
 }

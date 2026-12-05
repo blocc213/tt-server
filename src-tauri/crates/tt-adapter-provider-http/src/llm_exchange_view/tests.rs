@@ -2,8 +2,8 @@ use std::borrow::Cow;
 
 use serde_json::{Value, json};
 use tt_contracts::observability::{
-    MessageViewDto, ParameterViewDto, PartViewDto, RequestKindDto, ResponseViewDto, ToolViewDto,
-    UsageViewDto,
+    MessageViewDto, ParameterViewDto, PartViewDto, RequestDescriptionDto, RequestKindDto,
+    RequestTransportDto, ResponseViewDto, ToolViewDto, UsageViewDto,
 };
 
 use super::*;
@@ -25,6 +25,33 @@ fn format_endpoint_strips_userinfo_but_keeps_path() {
     assert_eq!(
         format_endpoint("https://user:pass@example.com/v1", "/messages"),
         "https://example.com/v1/messages"
+    );
+}
+
+#[test]
+fn logged_request_endpoint_uses_described_url_without_query() {
+    let payload = json!({ "model": "gemini-test" });
+    let body = json!({});
+    let http = RequestDescriptionDto {
+        transport: RequestTransportDto::Http,
+        method: "POST".into(),
+        url: "https://example.com/v1beta/models/gemini-test:streamGenerateContent?key=secret&alt=sse"
+            .into(),
+        headers: Vec::new(),
+    };
+
+    let request = LoggedRequest::new(
+        "makersuite".into(),
+        "https://example.com",
+        "/streamGenerateContent",
+        &payload,
+        Cow::Borrowed(&body),
+        Some(http),
+    );
+
+    assert_eq!(
+        request.endpoint,
+        "https://example.com/v1beta/models/gemini-test:streamGenerateContent"
     );
 }
 

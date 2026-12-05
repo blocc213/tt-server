@@ -1,0 +1,3 @@
+Modified TauriTavern tt-server source copy.
+Changes: Gemini URL/model-list/logging fixes from Pi analysis on 2026-12-05.
+Source commit at copy time: 1e2d7f9
