@@ -52,6 +52,10 @@ pub(super) async fn list_models(
         )
         .await?;
         let body = read_upstream_json_body("Google Gemini", "list_models", response).await?;
+        if body["success"].as_bool() == Some(false) {
+            let message = body["message"].as_str().unwrap_or("Failed to list models");
+            return Err(DomainError::InvalidData(format!("Google Gemini: {message}")));
+        }
         let page: ModelsPage = serde_json::from_value(body).map_err(|error| {
             DomainError::InvalidData(format!("Invalid Google Gemini models page: {error}"))
         })?;
@@ -68,21 +72,21 @@ pub(super) async fn list_models(
         }
 
         for mut model in page.models {
-            if !model
-                .get("supportedGenerationMethods")
-                .and_then(Value::as_array)
-                .is_some_and(|methods| methods.iter().any(|method| method == "generateContent"))
-            {
-                continue;
+            // Gemini-compatible catalogs can list a model without advertising its capabilities.
+            match &model["supportedGenerationMethods"] {
+                Value::Null => {}
+                Value::Array(methods)
+                    if methods.is_empty() || methods.iter().any(|m| m == "generateContent") => {}
+                _ => continue,
             }
-            let name = model
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|name| !name.is_empty())
-                .ok_or_else(|| {
-                    DomainError::InvalidData("Google Gemini model is missing name".to_string())
-                })?;
-            model["id"] = Value::String(name.strip_prefix("models/").unwrap_or(name).to_string());
+            let Some(id) = ["name", "id"].into_iter().find_map(|field| {
+                let name = model[field].as_str()?.trim();
+                let id = name.strip_prefix("models/").unwrap_or(name);
+                (!id.is_empty()).then(|| id.to_owned())
+            }) else {
+                continue;
+            };
+            model["id"] = Value::String(id);
             models.push(model);
         }
 

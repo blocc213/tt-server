@@ -160,7 +160,11 @@ async fn models_pagination_preserves_metadata_and_headers_and_rejects_partial_re
         {"name": "models/second", "supportedGenerationMethods": ["generateContent"]},
         {"name": "models/embed", "supportedGenerationMethods": ["embedContent"]}
     ]});
-    for error in [None, Some(json!({"error": "quota exceeded"}))] {
+    for error in [
+        None,
+        Some(json!({"error": "quota exceeded"})),
+        Some(json!({"success": false, "message": "get user group failed"})),
+    ] {
         let (base, server) = upstream(vec![
             first.to_string(),
             error.as_ref().unwrap_or(&second).to_string(),
@@ -170,8 +174,13 @@ async fn models_pagination_preserves_metadata_and_headers_and_rejects_partial_re
         let result = repository
             .list_models(ChatCompletionSource::Makersuite, &config)
             .await;
-        if error.is_some() {
-            assert!(result.unwrap_err().to_string().contains("quota"));
+        if let Some(error) = error {
+            let message = error
+                .get("message")
+                .unwrap_or(&error["error"])
+                .as_str()
+                .unwrap();
+            assert!(result.unwrap_err().to_string().contains(message));
         } else {
             let result = result.unwrap();
             assert_eq!(result["data"].as_array().unwrap().len(), 2);
@@ -200,6 +209,35 @@ async fn models_pagination_preserves_metadata_and_headers_and_rejects_partial_re
             );
         }
     }
+}
+
+#[tokio::test]
+async fn models_from_a_gemini_proxy_without_capability_metadata_are_listed() {
+    let page = json!({"models": [
+        {"name": "gemini-flash", "displayName": "Flash", "supportedGenerationMethods": null},
+        {},
+        {"name": " ", "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/"},
+        {"name": "models/gemini-pro", "id": "ignored"},
+        {"id": "alias", "supportedGenerationMethods": []},
+        {"name": "embedding", "supportedGenerationMethods": ["embedContent"]}
+    ], "nextPageToken": null});
+    let (base, server) = upstream(vec![page.to_string()]).await;
+    let (repository, config) = repository(format!("{base}/proxy/v1beta/"));
+    let result = repository
+        .list_models(ChatCompletionSource::Makersuite, &config)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        result["data"],
+        json!([
+            {"id": "gemini-flash", "name": "gemini-flash", "displayName": "Flash", "supportedGenerationMethods": null},
+            {"id": "gemini-pro", "name": "models/gemini-pro"},
+            {"id": "alias", "supportedGenerationMethods": []}
+        ])
+    );
+    assert!(server.await.unwrap()[0].starts_with("GET /proxy/v1beta/models?"));
 }
 
 #[tokio::test]
