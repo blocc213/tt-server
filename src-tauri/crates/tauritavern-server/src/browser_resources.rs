@@ -154,29 +154,6 @@ async fn read_chunk(reader: &mut dyn ByteReader) -> Result<Vec<u8>, ServerError>
     Ok(bytes)
 }
 
-/// Browser extension callbacks need a bidirectional channel; do not advertise tools that cannot run.
-pub struct NativeExtensionToolsUnavailable;
-#[async_trait::async_trait]
-impl tt_ports::extension_tools::ExtensionTools for NativeExtensionToolsUnavailable {
-    fn list(
-        &self,
-    ) -> Result<Vec<tt_contracts::extension_tools::ExtensionTool>, tt_domain::errors::DomainError>
-    {
-        Ok(Vec::new())
-    }
-    async fn call(
-        &self,
-        _: tt_contracts::extension_tools::ExtensionToolCall,
-        _: tokio::sync::watch::Receiver<bool>,
-    ) -> Result<tt_contracts::extension_tools::ExtensionToolReply, tt_domain::errors::DomainError>
-    {
-        Err(tt_domain::errors::DomainError::InvalidData(
-            "Browser extension tools require a native host; HTTP channel transport is unavailable"
-                .into(),
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

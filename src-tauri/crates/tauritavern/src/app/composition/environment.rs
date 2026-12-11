@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use crate::infrastructure::agent_extension_tools::AgentExtensionTools;
 use crate::infrastructure::assets::BundledResources;
 use crate::infrastructure::logging::llm_api_logs::LlmApiLogStore;
 use tt_adapter_http::HttpClientPool;
 use tt_adapter_storage_core::commit_stage::PageGeneration;
+use tt_application::services::agent_extension_tools::AgentExtensionTools;
 use tt_ports::data_archive::DataArchiveFileGateway;
 use tt_ports::generation_background::GenerationBackgroundRuntime;
 use tt_ports::lan_discovery::LanDiscoveryHost;

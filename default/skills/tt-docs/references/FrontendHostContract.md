@@ -11,6 +11,8 @@ The TauriTavern Settings button is installed in both hosts; only native hosts in
 
 Frontend, backend and LLM API log viewers are available in both hosts, including `/backendlog` and `/llmlog` (`/apilog`). The server keeps backend logs in a process-wide in-memory ring (last 800 entries, same filter as stdout) and the last `dev.llm_api_keep` LLM exchanges in memory (redacted like the server console log; lost on restart). The browser has no host event channel, so `api.dev.backendLogs.subscribe` and `api.dev.llmApiLogs.subscribeIndex` poll the tail once per second by `id` instead of listening for Tauri events. Debug-bundle export still requires the desktop log store and stays hidden in server mode.
 
+The server supports the [Agent API](API/Agent.md), including run live projections and extension callbacks. A browser run uses its initiating page's tools, not another tab's. `api.layout.capture` is unavailable in the server browser; the assistant offers a DOM snapshot, not a screenshot.
+
 ---
 
 ## 1. 稳定性分级（写清楚“哪些能改，哪些不能随便改”）

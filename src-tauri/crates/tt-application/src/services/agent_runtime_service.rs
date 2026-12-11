@@ -43,6 +43,7 @@ mod input_context;
 mod invocation;
 mod journal;
 mod lifecycle;
+mod live_presenter;
 mod loop_runner;
 mod markdown;
 mod model_response_store;
@@ -67,6 +68,7 @@ mod tool_snapshot;
 #[cfg(test)]
 mod tests;
 
+pub use live_presenter::AgentRunLivePresenter;
 pub use model_stream_projection::{
     AgentRunLiveCall, AgentRunLiveCallKey, AgentRunLiveProjection, AgentRunLiveResponse,
     ModelAttemptGeneration, ToolCallProjection,
@@ -138,6 +140,12 @@ struct PreparedInvocationTools {
 }
 
 pub struct AgentRuntimeService {
+    state: Arc<AgentRuntimeState>,
+    extension_tools: Arc<dyn tt_ports::extension_tools::ExtensionTools>,
+}
+
+/// Services and active runs are shared; browser callbacks belong to the initiating page.
+pub struct AgentRuntimeState {
     run_repository: Arc<dyn AgentRunRepository>,
     session_repository: Arc<dyn AgentSessionRepository>,
     invocation_repository: Arc<dyn AgentInvocationRepository>,
@@ -150,7 +158,6 @@ pub struct AgentRuntimeService {
     prompt_assembly_service: Arc<PromptAssemblyService>,
     skill_service: Arc<SkillService>,
     mcp_service: Arc<McpService>,
-    extension_tools: Arc<dyn tt_ports::extension_tools::ExtensionTools>,
     tokenization: Arc<crate::services::tokenization_service::TokenizationService>,
     tool_image_normalizer: Arc<dyn tt_ports::tool_images::ToolImageNormalizer>,
     tool_registry: BuiltinAgentToolRegistry,
@@ -161,6 +168,14 @@ pub struct AgentRuntimeService {
     active_prompt_assemblies: RwLock<HashMap<String, PendingHostPromptAssembly>>,
     active_persistent_state_metadata_updates:
         RwLock<HashMap<String, PendingPersistentStateMetadataUpdate>>,
+}
+
+impl std::ops::Deref for AgentRuntimeService {
+    type Target = AgentRuntimeState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.state
+    }
 }
 
 impl AgentRuntimeService {
@@ -195,28 +210,40 @@ impl AgentRuntimeService {
             workspace_shell,
         );
         Self {
-            run_repository,
-            session_repository,
-            invocation_repository,
-            workspace_repository,
-            chat_repository,
-            group_chat_repository,
-            model_gateway,
-            profile_service,
-            llm_connection_service,
-            prompt_assembly_service,
-            skill_service,
-            mcp_service,
             extension_tools,
-            tokenization,
-            tool_image_normalizer,
-            tool_registry,
-            tool_dispatcher,
-            active_runs: RwLock::new(HashMap::new()),
-            run_lifecycle_lock: Arc::new(tokio::sync::Mutex::new(())),
-            active_chat_commits: RwLock::new(HashMap::new()),
-            active_prompt_assemblies: RwLock::new(HashMap::new()),
-            active_persistent_state_metadata_updates: RwLock::new(HashMap::new()),
+            state: Arc::new(AgentRuntimeState {
+                run_repository,
+                session_repository,
+                invocation_repository,
+                workspace_repository,
+                chat_repository,
+                group_chat_repository,
+                model_gateway,
+                profile_service,
+                llm_connection_service,
+                prompt_assembly_service,
+                skill_service,
+                mcp_service,
+                tokenization,
+                tool_image_normalizer,
+                tool_registry,
+                tool_dispatcher,
+                active_runs: RwLock::new(HashMap::new()),
+                run_lifecycle_lock: Arc::new(tokio::sync::Mutex::new(())),
+                active_chat_commits: RwLock::new(HashMap::new()),
+                active_prompt_assemblies: RwLock::new(HashMap::new()),
+                active_persistent_state_metadata_updates: RwLock::new(HashMap::new()),
+            }),
+        }
+    }
+
+    pub fn with_extension_tools(
+        &self,
+        extension_tools: Arc<dyn tt_ports::extension_tools::ExtensionTools>,
+    ) -> Self {
+        Self {
+            state: self.state.clone(),
+            extension_tools,
         }
     }
 

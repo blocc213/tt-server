@@ -11,11 +11,11 @@
 use std::sync::Arc;
 
 use crate::app::{BackendReadiness, SafeMode, StartupProfile, spawn_initialization};
-use crate::infrastructure::agent_extension_tools::AgentExtensionTools;
 use crate::infrastructure::logging::llm_api_logs::LlmApiLogStore;
 use tauri::{AppHandle, Manager};
 use tt_adapter_http::HttpClientPool;
 use tt_adapter_storage_core::commit_stage::PageGeneration;
+use tt_application::services::agent_extension_tools::AgentExtensionTools;
 use tt_application::services::host_resource_service::HostResourceService;
 use tt_domain::errors::DomainError;
 use tt_domain::ios_policy::IosPolicyScope;

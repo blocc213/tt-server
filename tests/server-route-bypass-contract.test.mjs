@@ -20,6 +20,7 @@ test('server-native routes bypass the in-page router in server mode', async () =
         const { shouldHandleInPage } = await importFreshRoutes();
         for (const path of [
             '/csrf-token',
+            '/api/tauritavern/data-migration/export/download',
             '/api/backends/chat-completions/generate',
             '/api/backends/chat-completions/status',
         ]) {

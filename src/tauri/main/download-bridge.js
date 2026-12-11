@@ -1,3 +1,4 @@
+import { isServerEnv } from '../../tauri-bridge.js';
 import { isHttpSource, isRemoteSource, isSameOrigin } from './kernel/remote-source.js';
 
 const IMAGE_EXTENSIONS = { jpeg: 'jpg', 'svg+xml': 'svg' };
@@ -222,7 +223,8 @@ export function createDownloadBridge({
     }
 
     function patchWindow(targetWindow = window) {
-        if (!targetWindow) {
+        // The browser already delivers a[download]; intercepting deliverBlob's own link would re-enter it.
+        if (isServerEnv() || !targetWindow) {
             return;
         }
 

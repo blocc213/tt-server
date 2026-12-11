@@ -25,7 +25,7 @@
    - 注册前端路由（`router + routes/*`）
    - 安装请求拦截器（`fetch` 与 `jQuery.ajax`）
    - 安装平台 ABI：`window.__TAURITAVERN__`（小而稳定的宿主对外接口）
-   - 安装同源窗口下载桥（所有宿主的浏览器式导出 → 原生交付）
+   - 在原生应用中安装同源窗口下载桥（浏览器式导出 → 原生交付）
    - 安装 Tauri mobile 兼容层（runtime polyfills，仅移动端）
    - 为宿主接管的路由响应注入追踪 header：`x-tauritavern-trace-id`
    - 安装后端错误桥并等待 `BackendReadiness`
@@ -128,7 +128,7 @@ src/
 
 ### 4.4 `download-bridge.js`
 
-- 处理所有宿主同源窗口中的浏览器式下载（如 `blob:` / `data:` / 同源 URL + `a[download]`）。
+- 仅在原生应用中接管同源窗口的浏览器式下载（如 `blob:` / `data:` / 同源 URL + `a[download]`）。HTTP 服务器宿主不拦截下载链接：页面导出的 Blob 和服务器提供的附件均由浏览器下载，包括同源 iframe 中的链接。
 - Android 上为同源窗口中的 `<img>` 补上 `contextmenu` 默认行为（保存图片）：用户确认后，图片进入同一条导出链路。
 - 页面可读的内容交给 `deliverBlob()`，先暂存再交付；远程图片交给 `deliverRemoteFile()`，由宿主下载并保管，页面只为它命名。见[文件传输](CurrentState/FileTransfer.md)。
 - 不参与 API 路由判断，避免与请求拦截职责混合。

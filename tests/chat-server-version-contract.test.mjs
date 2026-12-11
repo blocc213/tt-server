@@ -50,7 +50,6 @@ test('HTTP host preserves raw options, loaded-byte CAS, resource ownership and c
     assert.equal(clients.size, 1);
     assert.ok([...clients][0]);
     assert.equal(bridge.isTauri(), false);
-    await assert.rejects(bridge.invoke('register_agent_extension_tool', {}), /not available on server host/);
 });
 
 test('HTTP reader delivers the first bytes before EOF and cancellation releases the response', async t => {

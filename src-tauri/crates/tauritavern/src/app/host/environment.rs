@@ -3,13 +3,13 @@ use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
 use crate::app::HostEnvironment;
-use crate::infrastructure::agent_extension_tools::AgentExtensionTools;
 use crate::infrastructure::bundled_resources::BundledResourceStore;
 use crate::infrastructure::logging::llm_api_logs::LlmApiLogStore;
 use crate::infrastructure::persistence::data_archive_adapters::TauriDataArchiveFileGateway;
 use crate::infrastructure::sync_host;
 use tt_adapter_http::HttpClientPool;
 use tt_adapter_storage_core::commit_stage::PageGeneration;
+use tt_application::services::agent_extension_tools::AgentExtensionTools;
 
 pub(crate) fn host_environment(app_handle: &AppHandle) -> HostEnvironment {
     HostEnvironment {

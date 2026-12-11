@@ -1,5 +1,5 @@
 //! JSON-only services; channel-bound native commands are deliberately absent.
-use crate::rpc::{arg, ok, staged, staged_skill_input};
+use crate::rpc::{arg, ok, opt_arg, staged, staged_skill_input};
 use crate::{error::ServerError, state::SharedState};
 use serde_json::Value;
 use tt_application::dto::{agent_dto::*, mcp_dto::*};
@@ -7,10 +7,11 @@ use tt_application::services::user_grants::UserGrants;
 
 pub async fn dispatch(
     state: &SharedState,
+    owner: &str,
     command: &str,
     args: Value,
 ) -> Option<Result<Value, ServerError>> {
-    match run(state, command, args).await {
+    match run(state, owner, command, args).await {
         Ok(Some(value)) => Some(Ok(value)),
         Ok(None) => None,
         Err(error) => Some(Err(error)),
@@ -18,10 +19,24 @@ pub async fn dispatch(
 }
 async fn run(
     state: &SharedState,
+    owner: &str,
     command: &str,
     args: Value,
 ) -> Result<Option<Value>, ServerError> {
     let s = &state.services;
+    let runtime = || s.agent_pages.runtime(owner, &s.agent_runtime_service);
+    let owned_runtime = || async {
+        let runtime = runtime()?;
+        let run_id = args["dto"]["runId"]
+            .as_str()
+            .ok_or_else(|| ServerError::BadRequest("Missing runId".into()))?;
+        if !runtime.owns_run(run_id).await {
+            return Err(ServerError::NotFound(
+                "No active run owned by this page".into(),
+            ));
+        }
+        Ok(runtime)
+    };
     let value=match command {
         "read_frontend_template"=>ok(state.templates().read_frontend_template(&arg::<String>(&args,"name")?)?),
         "read_frontend_extension_template"=>ok(state.templates().read_frontend_extension_template(&arg::<String>(&args,"extension")?,&arg::<String>(&args,"name")?)?),
@@ -64,19 +79,13 @@ async fn run(
             }
         }
         "read_agent_run_checkpoint"=>ok(s.agent_runtime_service.read_run_checkpoint(arg(&args,"dto")?).await?),
-        "resume_agent_run"=>ok(s.agent_runtime_service.resume_run(arg(&args,"dto")?).await?),
-        "finish_agent_run_presentation"=>ok(s.agent_runtime_service.finish_run_presentation(arg(&args,"dto")?).await?),
         "read_agent_task_detail"=>ok(s.agent_runtime_service.read_task_detail(arg(&args,"dto")?).await?),
-        "list_active_agent_runs"=>ok(s.agent_runtime_service.list_active_runs().await),
         "load_agent_session_profile"=>ok(s.agent_runtime_service.load_session_profile().await?),
-        "save_agent_session_profile"=>ok(s.agent_runtime_service.save_session_profile(arg(&args,"dto")?).await?),
         "create_agent_session"=>ok(s.agent_runtime_service.create_session().await?),
-        "list_agent_sessions"=>ok(s.agent_runtime_service.list_sessions().await?),
+        "list_agent_sessions"=>ok(runtime()?.list_sessions().await?),
         "rename_agent_session"=>ok(s.agent_runtime_service.rename_session(arg(&args,"dto")?).await?),
         "delete_agent_session"=>ok(s.agent_runtime_service.delete_session(arg(&args,"dto")?).await?),
         "read_agent_session"=>ok(s.agent_runtime_service.read_session(arg(&args,"dto")?).await?),
-        "prepare_agent_session_run"=>ok(s.agent_runtime_service.prepare_session_run(arg(&args,"dto")?).await?),
-        "start_agent_session_run"=>ok(s.agent_runtime_service.start_session_run(arg(&args,"dto")?).await?),
         "copy_agent_chat_persistent_states"=>{
             let dto:AgentCopyChatPersistentStatesDto=arg(&args,"dto")?;
             use tt_application::services::agent_workspace_lifecycle_service::AgentChatWorkspaceTarget;
@@ -139,7 +148,92 @@ async fn run(
         "start_legacy_mcp_tool_call"=>{let dto:McpExecutionCallIdDto=arg(&args,"dto")?;ok(s.mcp_service.start_call(&dto.execution_call_id).await?)},
         "call_legacy_mcp_tool"=>{let dto:CallLegacyMcpToolDto=arg(&args,"dto")?;ensure_endpoint(state,s.mcp_service.resolve_tool_user_endpoint(&dto.tool_id).await.as_ref()).await?;ok(s.mcp_service.call_legacy_tool(&dto.execution_call_id,&dto.tool_id,dto.arguments_json).await?)},
         "cancel_legacy_mcp_tool_call"=>{let dto:McpExecutionCallIdDto=arg(&args,"dto")?;ok(s.mcp_service.cancel_call(&dto.execution_call_id).await?)},
-        "open_agent_run_live_projection"|"stream_agent_run_live_projection"|"register_agent_extension_tool"|"set_agent_extension_tool_enabled"|"resolve_agent_extension_tool_call"=>return Err(ServerError::BadRequest("Agent live projection and browser extension tools require a native host; HTTP channel transport is unavailable".into())),
+        "start_agent_run" => ok(runtime()?.start_run(arg(&args, "dto")?).await?),
+        "prepare_agent_prompt_assembly" => {
+            let dto: AgentPreparePromptAssemblyDto = arg(&args, "dto")?;
+            let services = &state.services;
+            let profile = services
+                .prompt_assembly_service
+                .resolve_profile(
+                    dto.profile_id.as_deref(),
+                    services.agent_runtime_service.tool_catalog(),
+                )
+                .await?;
+            let visible_tools = runtime()?.visible_model_tools(&profile).await?;
+            ok(services
+                .prompt_assembly_service
+                .prepare_frontend_prompt_assembly(
+                    dto,
+                    profile,
+                    &visible_tools,
+                    tt_domain::models::agent::AgentInvocationExitPolicy::RunFinishAllowed,
+                )
+                .await?)
+        }
+        "list_agent_tools" => ok(runtime()?
+            .tool_catalog_items(
+                opt_arg::<AgentListToolsDto>(&args, "dto")?
+                    .unwrap_or_default()
+                    .context,
+            )
+            .await?),
+        "resolve_agent_system_prompt" => {
+            let dto: AgentResolveSystemPromptDto = arg(&args, "dto")?;
+            ok(AgentResolveSystemPromptResultDto {
+                agent_system_prompt: runtime()?
+                    .resolve_agent_system_prompt(dto.profile_id.as_deref())
+                    .await?,
+            })
+        }
+        "save_agent_profile" => {
+            let dto: AgentSaveProfileDto = arg(&args, "dto")?;
+            ok(runtime()?.save_profile(dto.profile).await?)
+        }
+        "read_agent_prompt_assembly_request" => ok(owned_runtime()
+            .await?
+            .read_prompt_assembly_request(arg(&args, "dto")?)
+            .await?),
+        "resolve_agent_chat_commit" => ok(owned_runtime()
+            .await?
+            .resolve_chat_commit(arg(&args, "dto")?)
+            .await?),
+        "resolve_agent_prompt_assembly" => ok(owned_runtime()
+            .await?
+            .resolve_prompt_assembly(arg(&args, "dto")?)
+            .await?),
+        "resolve_agent_persistent_state_metadata_update" => ok(owned_runtime()
+            .await?
+            .resolve_persistent_state_metadata_update(arg(&args, "dto")?)
+            .await?),
+        "resume_agent_run" => ok(runtime()?.resume_run(arg(&args, "dto")?).await?),
+        "finish_agent_run_presentation" => ok(owned_runtime()
+            .await?
+            .finish_run_presentation(arg(&args, "dto")?)
+            .await?),
+        "list_active_agent_runs" => ok(runtime()?.list_active_runs().await),
+        "save_agent_session_profile" => {
+            ok(runtime()?.save_session_profile(arg(&args, "dto")?).await?)
+        }
+        "prepare_agent_session_run" => {
+            ok(runtime()?.prepare_session_run(arg(&args, "dto")?).await?)
+        }
+        "start_agent_session_run" => ok(runtime()?.start_session_run(arg(&args, "dto")?).await?),
+        "register_agent_extension_tool" => {
+            ok(s.agent_pages.register(owner, arg(&args, "definition")?)?)
+        }
+        "set_agent_extension_tool_enabled" => {
+            let dto: tt_contracts::extension_tools::SetExtensionToolEnabledDto = arg(&args, "dto")?;
+            ok(s.agent_pages
+                .tools(owner)?
+                .set_enabled(owner, &dto.tool_id, dto.enabled)?)
+        }
+        "resolve_agent_extension_tool_call" => {
+            let dto: tt_contracts::extension_tools::ResolveExtensionToolCallDto =
+                arg(&args, "dto")?;
+            ok(s.agent_pages
+                .tools(owner)?
+                .resolve(owner, &dto.request_id, dto.result))
+        }
         _=>return Ok(None),
     }?;
     Ok(Some(value))
@@ -222,6 +316,7 @@ mod tests {
         assert_eq!(
             dispatch(
                 &state,
+                "open:test",
                 "read_frontend_template",
                 serde_json::json!({"name":"help.html"})
             )
@@ -233,6 +328,7 @@ mod tests {
         assert_eq!(
             dispatch(
                 &state,
+                "open:test",
                 "read_frontend_extension_template",
                 serde_json::json!({"extension":"regex","name":"dropdown"})
             )
@@ -245,6 +341,7 @@ mod tests {
             assert!(matches!(
                 dispatch(
                     &state,
+                    "open:test",
                     "read_frontend_template",
                     serde_json::json!({"name":name})
                 )
@@ -255,6 +352,7 @@ mod tests {
         assert!(matches!(
             dispatch(
                 &state,
+                "open:test",
                 "read_frontend_extension_template",
                 serde_json::json!({"extension":"../regex","name":"dropdown"})
             )
@@ -274,6 +372,7 @@ mod tests {
             assert!(
                 dispatch(
                     &state,
+                    "open:test",
                     "read_frontend_template",
                     serde_json::json!({"name":"escape.html"})
                 )

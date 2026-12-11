@@ -30,11 +30,11 @@ export type AssistantSnapshot = {
     responses: TauriTavernAgentRunLiveResponse[];
 };
 
-// One owner for Session IO and its drafts. Navigation never owns the native task.
-export function createInAppAgentController({ agent, selection }: { agent: Agent; selection: AssistantSelection }) {
+// One owner for Session IO and its drafts. Navigation never owns the running task.
+export function createInAppAgentController({ agent, selection, toolIds }: { agent: Agent; selection: AssistantSelection; toolIds: string[] }) {
     let snapshot: AssistantSnapshot = {
         initialized: false, busy: false, loading: false, error: null,
-        profile: createAssistantProfile(), profileSaved: false, sessions: [], sessionId: null, draft: '',
+        profile: createAssistantProfile(toolIds), profileSaved: false, sessions: [], sessionId: null, draft: '',
         startingSessionId: undefined, activeRun: null, messages: [], nextBeforeSeq: null, run: null, events: [], responses: [],
     };
     const listeners = new Set<() => void>();
@@ -90,7 +90,7 @@ export function createInAppAgentController({ agent, selection }: { agent: Agent;
         const owns = () => !disposed && subscribedRunId === handle.runId;
         const onError = (error: unknown) => {
             if (!owns()) return;
-            detach(); reportError(error);
+            reportError(error);
         };
         subscriptions.push(agent.subscribe(handle.runId, event => {
             if (!owns() || event.seq <= (taskEvents.at(-1)?.seq ?? 0)) return;
@@ -239,7 +239,7 @@ export function createInAppAgentController({ agent, selection }: { agent: Agent;
             const [{ profile }] = await Promise.all([agent.sessions.profile.load(), refreshSessions()]);
             const saved = selection.load();
             const sessionId = saved === null ? null : snapshot.sessions.find(session => session.id === saved)?.id ?? snapshot.sessions[0]?.id ?? null;
-            publish({ profile: profile ?? createAssistantProfile(), profileSaved: profile !== null });
+            publish({ profile: profile ?? snapshot.profile, profileSaved: profile !== null });
             await selectSession(sessionId);
             publish({ initialized: true });
         }),

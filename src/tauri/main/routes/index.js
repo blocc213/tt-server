@@ -35,6 +35,7 @@ import { registerCorsProxyRoutes } from './cors-proxy-routes.js';
 const SERVER_NATIVE_ENDPOINTS = Object.freeze(new Set([
     '/csrf-token',
     '/api/users/backup',
+    '/api/tauritavern/data-migration/export/download',
     '/api/backends/chat-completions/status',
     '/api/backends/chat-completions/generate',
     '/api/backends/chat-completions/cancel',

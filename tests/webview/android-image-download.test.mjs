@@ -1,5 +1,6 @@
 import { expect, test } from '@rstest/core';
 import { importFrontend } from '../helpers/frontend.mjs';
+import { HOSTS, installHostIdentity } from '../helpers/host-identity.mjs';
 
 const { createDownloadBridge } = await importFrontend('tauri/main/download-bridge.js');
 
@@ -8,6 +9,39 @@ function createFrame() {
     document.body.append(iframe);
     return iframe.contentWindow;
 }
+
+test('server exports hand the named Blob and iframe links to the browser without re-entering file delivery', async () => {
+    const app = createFrame();
+    installHostIdentity(HOSTS.server, app);
+    const { createDownloadBridge } = await importFrontend('tauri/main/download-bridge.js', app);
+    const { deliverBlob } = await importFrontend('scripts/file-export.js', app);
+    const intercepted = [];
+    const bridge = createDownloadBridge({ deliverBlob: (...args) => intercepted.push(args) });
+    bridge.patchWindow(app);
+
+    const clicks = [];
+    const record = event => {
+        clicks.push({ name: event.target.download, href: event.target.href, prevented: event.defaultPrevented });
+        event.preventDefault(); // Observe the default action without writing a file on the test machine.
+    };
+    app.document.addEventListener('click', record);
+    const json = '{"entries":{}}';
+    await deliverBlob(new app.Blob([json], { type: 'application/json' }), '世界书.json');
+
+    const iframe = app.document.createElement('iframe');
+    app.document.body.append(iframe);
+    const child = iframe.contentWindow;
+    bridge.patchWindow(child);
+    const anchor = child.document.createElement('a');
+    anchor.href = '/preset.json';
+    anchor.download = 'preset.json';
+    anchor.addEventListener('click', record);
+    anchor.click(); // Detached links from extensions use the same browser default.
+
+    expect(clicks.map(({ name, prevented }) => [name, prevented])).toEqual([['世界书.json', false], ['preset.json', false]]);
+    expect(await (await app.fetch(clicks[0].href)).text()).toBe(json);
+    expect(intercepted).toEqual([]);
+});
 
 test('an inherited-origin window saves remote images and its own images and download links', async () => {
     const child = createFrame();

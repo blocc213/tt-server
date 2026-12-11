@@ -1,18 +1,19 @@
 // @ts-check
 
-import { createChannel } from '../../../tauri-bridge.js';
+import { createChannel, isServerEnv } from '../../../tauri-bridge.js';
+import { connectAgentStream, openAgentStream, readAgentStream } from './agent-server-stream.js';
 
 /**
- * Each subscription opens its own host live projection handle and streams it over its own Channel. The handle is
- * closed once, when the subscriber unsubscribes or the stream ends; closing it ends the stream. The Channel is created
- * only for the stream call: the host ends every Channel it receives, which unregisters its callback.
+ * Native subscriptions own a host resource and Channel. An HTTP subscription owns its fetch;
+ * reconnecting starts from the run's current snapshot rather than replaying old deltas.
  * @param {{
  *   safeInvoke: (command: string, args?: any) => Promise<any>;
  *   channelFactory?: (onmessage: (update: any) => void) => any;
  * }} deps
  */
 export function createAgentRunLiveSubscribe({ safeInvoke, channelFactory = createChannel }) {
-    return function subscribeLiveProjection(runId, handler, options = {}) {
+    /** @type {TauriTavernAgentApi['subscribeLiveProjection']} */
+    const subscribeLiveProjection = (runId, handler, options = {}) => {
         const normalizedRunId = requireRunId(runId);
         if (typeof handler !== 'function') {
             throw new Error('handler is required');
@@ -24,6 +25,7 @@ export function createAgentRunLiveSubscribe({ safeInvoke, channelFactory = creat
         let rid = null;
         /** @type {Promise<void> | null} */
         let closing = null;
+        /** @param {TauriTavernAgentRunLiveUpdate} update */
         const deliver = (update) => {
             if (!active) {
                 return;
@@ -34,6 +36,13 @@ export function createAgentRunLiveSubscribe({ safeInvoke, channelFactory = creat
                 reportError(error, onError);
             }
         };
+        if (isServerEnv()) {
+            const stop = connectAgentStream(async signal => {
+                const reader = await openAgentStream('stream_agent_run_live_projection', { dto: { runId: normalizedRunId } }, signal);
+                await readAgentStream(reader, update => { if (!signal.aborted) deliver(update); });
+            }, error => reportError(error, onError));
+            return () => { active = false; stop(); };
+        }
         const close = () => {
             closing ??= Promise.resolve(safeInvoke('plugin:resources|close', { rid }))
                 .then(() => undefined, error => reportError(error, onError));
@@ -65,6 +74,7 @@ export function createAgentRunLiveSubscribe({ safeInvoke, channelFactory = creat
             }
         };
     };
+    return subscribeLiveProjection;
 }
 
 function reportError(error, onError) {

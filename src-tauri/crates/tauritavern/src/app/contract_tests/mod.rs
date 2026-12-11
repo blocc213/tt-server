@@ -107,7 +107,7 @@ struct AgentRuntimeFixture {
     model_gateway: Arc<MockAgentModelGateway>,
     mcp_service: Arc<McpService>,
     mcp_gateway: Arc<ContractMcpGateway>,
-    extension_tools: Arc<crate::infrastructure::agent_extension_tools::AgentExtensionTools>,
+    extension_tools: Arc<tt_application::services::agent_extension_tools::AgentExtensionTools>,
 }
 
 async fn character_service(root: &Path) -> CharacterService {
@@ -252,7 +252,7 @@ fn agent_runtime_fixture_with_shell(
         mcp_gateway.clone(),
     ));
     let extension_tools =
-        Arc::new(crate::infrastructure::agent_extension_tools::AgentExtensionTools::default());
+        Arc::new(tt_application::services::agent_extension_tools::AgentExtensionTools::default());
     let service = Arc::new(AgentRuntimeService::new(
         agent_repository.clone() as Arc<dyn AgentRunRepository>,
         agent_repository.clone()

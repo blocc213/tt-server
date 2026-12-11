@@ -17,6 +17,7 @@ use tt_domain::models::agent::{
 };
 
 pub(super) struct ActiveRunHandle {
+    pub(super) extension_tools: Arc<dyn tt_ports::extension_tools::ExtensionTools>,
     pub(super) target: AgentRunTarget,
     pub(super) files: Arc<dyn WorkspaceFs>,
     pub(super) cancel_sender: watch::Sender<bool>,
@@ -41,6 +42,7 @@ impl ActiveRunHandle {
     ) -> Self {
         let (live_projection, _) = watch::channel(AgentRunLiveProjection::default());
         Self {
+            extension_tools: service.extension_tools.clone(),
             target: run.target.clone(),
             files,
             cancel_sender,

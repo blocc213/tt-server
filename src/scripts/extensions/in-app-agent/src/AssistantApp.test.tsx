@@ -21,7 +21,7 @@ const model: ModelTarget = {
 };
 const models = [model];
 function harness() {
-    const profile = createAssistantProfile();
+    const profile = createAssistantProfile([]);
     profile.model = modelBindingFromTarget(model);
     let snapshot: AssistantSnapshot = {
         initialized: true, profile, profileSaved: true, busy: false, error: null,

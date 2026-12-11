@@ -393,12 +393,22 @@ fn normalize_read_events_invocation_id(
 }
 
 impl AgentRuntimeService {
+    /// Only the page that initiated a run may answer its host callbacks.
+    pub async fn owns_run(&self, run_id: &str) -> bool {
+        self.active_runs
+            .read()
+            .await
+            .get(run_id)
+            .is_some_and(|handle| Arc::ptr_eq(&self.extension_tools, &handle.extension_tools))
+    }
+
     pub async fn list_active_runs(&self) -> Vec<AgentActiveRunDto> {
         let mut runs = self
             .active_runs
             .read()
             .await
             .iter()
+            .filter(|(_, handle)| Arc::ptr_eq(&self.extension_tools, &handle.extension_tools))
             .map(|(run_id, handle)| AgentActiveRunDto {
                 run_id: run_id.clone(),
                 after_seq: handle.after_seq,
@@ -412,12 +422,7 @@ impl AgentRuntimeService {
 #[async_trait::async_trait]
 impl AgentRunActivity for AgentRuntimeService {
     async fn active_run_ids(&self) -> Result<Vec<String>, ApplicationError> {
-        Ok(self
-            .list_active_runs()
-            .await
-            .into_iter()
-            .map(|run| run.run_id)
-            .collect())
+        Ok(self.active_runs.read().await.keys().cloned().collect())
     }
 
     async fn active_run_ids_for_workspace(

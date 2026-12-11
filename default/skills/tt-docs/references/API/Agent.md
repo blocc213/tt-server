@@ -42,11 +42,11 @@ Session 独立于角色聊天和写作 Agent Mode。使用前通过 `sessions.pr
 | `sessions.profile.load()` | `{ profile }`；尚未配置时为 `{ profile: null }` |
 | `sessions.profile.save(profile)` | 保存共享的 `AgentProfileDefinition` |
 | `sessions.create()` | `{ session }`；元数据为 `{ id, createdAt, title, lastUsedAt }` |
-| `sessions.list()` | `{ sessions, activeRuns }`；仅会话元数据目录与活动 Run handles |
+| `sessions.list()` | `{ sessions, activeRuns }`；服务器上的会话目录共享，`activeRuns` 仅列出本页发起的活动 Run；查看其他页发起的会话用 `sessions.read()` |
 | `sessions.rename({ sessionId, title })` | `{ session }`；标题 trim 后为 1–120 字符 |
 | `sessions.delete({ sessionId })` | 删除会话数据；活动会话拒绝删除，目标已不存在时成功 |
 | `sessions.read({ sessionId, beforeSeq?, limit? })` | `{ session, messages, lastSeq, nextBeforeSeq, activeRun }` |
-| `sessions.send({ sessionId, text, variables? })` | `{ sessionId, runId, status, createdAt }`；执行在原生端继续 |
+| `sessions.send({ sessionId, text, variables? })` | `{ sessionId, runId, status, createdAt }`；执行在宿主后端继续。自定义模型端点须先[授权](../CurrentState/UserEndpointAccess.md#授权与传输) |
 | `sessions.compact({ sessionId })` | 同上；这次 Run 只压缩上下文，不回复 |
 
 ```js
@@ -93,6 +93,8 @@ Session 的结束与恢复边界见 [运行循环](../Agent/Runtime.md)，文件
 Chat 补充指令在下一次前台模型请求前加入上下文，已经发出的请求保持原样。尚未消费的指令随续接保留。该接口不创建聊天消息。
 
 `subscribe` 的选项是 `afterSeq`、`limit`、`intervalMs`、`onError`，默认从起点读取。实时预览只接受 `onError`；历史过程从持久事件读取。退订后不再交付回调，包括在途请求的结果与错误。
+
+服务器宿主与原生宿主使用相同的实时更新协议。浏览器取消订阅即关闭 HTTP 流；暂时断线后由新快照接续，不依赖补发增量。
 
 实时通道使用以下共同协议（不写入持久 journal）：
 
@@ -173,6 +175,8 @@ Profile 的用法见 [配置指南](../Agent/ProfilesAndPreset.md)。`tools.list
 ## 注册扩展工具
 
 在扩展启动入口注册普通 JS 函数，可直接使用模块引用和闭包。稳定 ID 为 `extension/<extensionId>:<name>`，重复注册报错；注册持续到主页面 reload，与面板开关无关。
+
+服务器宿主按页面注册：多个标签页可注册相同的 ID，各自的 Run 只调用发起页的函数。关闭抽屉不影响连接；同一页面断线后会重新注册工具并恢复其启用状态，未确认的调用不重发，也不改派给其他标签页。刷新产生新页面，不接管旧 Run 的工具调用。服务器宿主支持界面快照、交互、执行页面代码与读取前端日志；普通网页不能静默截取真实视口，助手不注册 `app.capture`。
 
 ```js
 await agent.tools.register({

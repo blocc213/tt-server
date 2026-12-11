@@ -5,10 +5,6 @@ import { CONTROL_SHELL_CLASS } from '../../../legacy-controls.js';
 const EXTENSION_ID = 'in-app-agent';
 const { snapshot: SNAPSHOT, interact: INTERACT, evaluate: EVALUATE, readLogs: READ_LOGS } = appToolAliases;
 
-export const ASSISTANT_TOOL_IDS = [
-    evaluateTool, readLogsTool, snapshotTool, interactTool, captureTool,
-].map(tool => `extension/${EXTENSION_ID}:${tool.name}`);
-
 type ToolContext = TauriTavernExtensionToolContext;
 type ToolResult = TauriTavernJsonValue | void;
 const AsyncFunction = (async () => {}).constructor as new (
@@ -38,7 +34,12 @@ export async function registerAssistantTools(
     isPageReady: () => boolean,
     scrollChatSurfaceTo: (options: ScrollToOptions) => void,
     onInteract?: (point: InteractionPoint, context: ToolContext) => void,
-): Promise<void> {
+): Promise<string[]> {
+    const ids: string[] = [];
+    const register: TauriTavernAgentToolsApi['register'] = async (definition, execute) => {
+        await tools.register(definition, execute);
+        ids.push(`extension/${definition.extensionId}:${definition.name}`);
+    };
     const observation = createObservation({
         sensitiveSelector: '[data-tt-sensitive]',
         omit: element => element.matches('.ttia-history-area') ? 'assistant conversation and tool logs' : null,
@@ -53,7 +54,7 @@ export async function registerAssistantTools(
         observation.enterRun(context.runId);
     }
 
-    await tools.register({
+    await register({
         extensionId: EXTENSION_ID,
         ...snapshotTool,
         contexts: ['session'],
@@ -66,7 +67,7 @@ Assistant conversation and tool logs are omitted from observation.`,
         return observation.snapshot(args);
     });
 
-    await tools.register({
+    await register({
         extensionId: EXTENSION_ID,
         ...interactTool,
         contexts: ['session'],
@@ -79,7 +80,8 @@ Assistant conversation and tool logs are omitted from observation.`,
         });
     });
 
-    await tools.register({
+    const capture = api.layout?.capture;
+    if (capture) await register({
         extensionId: EXTENSION_ID,
         ...captureTool,
         contexts: ['session'],
@@ -92,7 +94,7 @@ Gray boxes cover what you cannot observe: this assistant's conversation and sens
         await nextPaint();
         // Do not await between measuring layout and requesting the matching viewport pixels.
         const layout = observation.captureLayout(args);
-        const pixels = api.layout!.capture();
+        const pixels = capture();
         const bitmap = await createImageBitmap(await pixels);
         try {
             const { blob, width, height } = await renderCapture(bitmap, layout);
@@ -103,7 +105,7 @@ Gray boxes cover what you cannot observe: this assistant's conversation and sens
         }
     });
 
-    await tools.register({
+    await register({
         extensionId: EXTENSION_ID,
         ...evaluateTool,
         contexts: ['session'],
@@ -120,7 +122,7 @@ This executes in the app page. workspace_shell JavaScript is a separate environm
         return await new AsyncFunction('api', 'context', args.code)(api, context);
     });
 
-    await tools.register({
+    await register({
         extensionId: EXTENSION_ID,
         ...readLogsTool,
         contexts: ['session'],
@@ -143,4 +145,5 @@ When consoleCaptureEnabled is false, console messages are not captured, but erro
             entries: entries.filter(entry => selectedLevels === null || selectedLevels.has(entry.level)).slice(-limit),
         };
     });
+    return ids;
 }

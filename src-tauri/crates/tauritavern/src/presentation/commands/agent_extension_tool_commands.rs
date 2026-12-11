@@ -6,8 +6,8 @@ use tt_contracts::extension_tools::{
     SetExtensionToolEnabledDto,
 };
 
-use crate::infrastructure::agent_extension_tools::AgentExtensionTools;
 use crate::presentation::errors::CommandError;
+use tt_application::services::agent_extension_tools::AgentExtensionTools;
 
 #[tauri::command]
 pub(crate) fn register_agent_extension_tool(
@@ -16,7 +16,9 @@ pub(crate) fn register_agent_extension_tool(
     webview: Webview,
     tools: State<'_, Arc<AgentExtensionTools>>,
 ) -> Result<(), CommandError> {
-    tools.register(webview.label(), definition, channel)?;
+    tools.register(webview.label(), definition, move |event| {
+        channel.send(event).map_err(|error| error.to_string())
+    })?;
     Ok(())
 }
 

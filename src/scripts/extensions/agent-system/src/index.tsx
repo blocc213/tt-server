@@ -1,6 +1,5 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { isServerEnv } from '../../../../tauri-bridge.js';
 
 import { reportAgentSystemError, requireAgentApi, waitForHostReady } from './host-api';
 import { translateAgentSystem as tr } from './i18n';
@@ -55,14 +54,7 @@ async function mountAgentSystem(): Promise<void> {
     });
     mountSkillManagerSettingsPanel();
     mountEmbeddedAssetButtons();
-    if (isServerEnv()) {
-        const notice = document.createElement('p');
-        notice.textContent = 'Agent live projection is not available on server host; use a native host for live Agent runs.';
-        container.append(notice);
-        await entryInitialization;
-    } else {
-        await Promise.all([entryInitialization, mountChatInputAgentToggle(), mountAgentRunTimelinePanel()]);
-    }
+    await Promise.all([entryInitialization, mountChatInputAgentToggle(), mountAgentRunTimelinePanel()]);
 }
 
 // Top-level await propagates startup failures after every independent mount

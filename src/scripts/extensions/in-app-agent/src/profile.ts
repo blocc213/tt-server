@@ -1,4 +1,3 @@
-import { ASSISTANT_TOOL_IDS } from './tools';
 import { appToolAliases } from '@tauritavern/app-use';
 
 const { snapshot: SNAPSHOT, interact: INTERACT, capture: CAPTURE, evaluate: EVALUATE, readLogs: READ_LOGS } = appToolAliases;
@@ -10,7 +9,7 @@ A change to a setting counts once it is saved. After changing one, check that it
 If workspace tools are available, use work/ for materials and tmp/ for scratch files. Each conversation has its own files, kept across turns and app restarts.`;
 
 // A first-use form value, not a partially valid profile persisted at startup.
-export function createAssistantProfile(): TauriTavernAgentProfileDefinition {
+export function createAssistantProfile(toolIds: string[]): TauriTavernAgentProfileDefinition {
     return {
         schemaVersion: 5,
         kind: 'tauritavern.agentProfile',
@@ -28,7 +27,7 @@ export function createAssistantProfile(): TauriTavernAgentProfileDefinition {
         },
         instructions: { agentSystemPrompt: INSTRUCTIONS },
         tools: {
-            allow: [...ASSISTANT_TOOL_IDS, 'builtin:workspace.read_file', 'builtin:workspace.list_files', 'builtin:workspace.search_files'], deny: [], toolDescriptions: {},
+            allow: [...toolIds, 'builtin:workspace.read_file', 'builtin:workspace.list_files', 'builtin:workspace.search_files'], deny: [], toolDescriptions: {},
             externalResultInlineCharLimit: 50_000,
         },
         skills: { visible: ['*'], deny: [] },

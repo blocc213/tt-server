@@ -138,6 +138,7 @@ export {};
  *   | 'list_legacy_mcp_tools'
  *   | 'list_llm_connections'
  *   | 'list_mcp_servers'
+ *   | 'stream_agent_extension_tool_events'
  *   | 'register_agent_extension_tool'
  *   | 'set_agent_extension_tool_enabled'
  *   | 'resolve_agent_extension_tool_call'

@@ -43,6 +43,14 @@ pub fn router(state: SharedState) -> Router {
         .route("/csrf-token", get(csrf_token))
         .route("/api/bootstrap", post(bootstrap))
         .route("/api/tauritavern/events", get(log_events))
+        .route(
+            "/rpc/stream_agent_extension_tool_events",
+            post(crate::agent::tool_events),
+        )
+        .route(
+            "/rpc/stream_agent_run_live_projection",
+            post(crate::agent::live_projection),
+        )
         .route("/api/chats/get", post(crate::chat::get_chat))
         .route("/api/chats/save", post(crate::chat::save_chat))
         .route("/api/users/backup", post(crate::archive::user_backup))
@@ -343,7 +351,9 @@ async fn rpc(
     if let Some(result) = crate::rpc_bytes::dispatch(&state, &owner.0, &command, &args).await {
         return result;
     }
-    if let Some(result) = crate::rpc_services::dispatch(&state, &command, args.clone()).await {
+    if let Some(result) =
+        crate::rpc_services::dispatch(&state, &owner.0, &command, args.clone()).await
+    {
         return result.map(|value| Json(value).into_response());
     }
 

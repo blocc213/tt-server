@@ -65,9 +65,6 @@ export function hasNativeFileReader() { return typeof globalThis.window?.__TAURI
 async function invokeHttp(command, args, options = {}) {
     clientId ??= Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     if (command === 'plugin:resources|close') command = 'close_resource';
-    if (['open_agent_run_live_projection', 'stream_agent_run_live_projection', 'register_agent_extension_tool', 'set_agent_extension_tool_enabled', 'resolve_agent_extension_tool_call'].includes(command)) {
-        throw new Error('Agent live projection and browser extension tools are not available on server host; use a native host.');
-    }
     if (command === 'begin_chat_commit') {
         const version = Object.hasOwn(args, 'baseVersion') ? args.baseVersion : loadedChatVersions.get(chatTargetKey(args.target)) ?? null;
         args = { ...args, version, isNew: !version, force: args.operation?.force === true };
@@ -89,6 +86,13 @@ async function invokeHttp(command, args, options = {}) {
         Object.assign(error, { status: response.status, payload });
         if (response.status === 409 && command.includes('chat_commit')) error.code = 'integrity';
         throw error;
+    }
+    if (command === 'stream_agent_extension_tool_events' || command === 'stream_agent_run_live_projection') {
+        if (!response.headers.get('content-type')?.startsWith('application/x-ndjson') || !response.body) {
+            await response.body?.cancel();
+            throw new Error(`Expected an NDJSON stream for ${command}`);
+        }
+        return response.body;
     }
     if (command === 'stream_bytes') {
         if (!response.body) throw new Error('Server returned no byte stream');

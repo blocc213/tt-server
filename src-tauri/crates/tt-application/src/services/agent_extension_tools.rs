@@ -1,9 +1,8 @@
 use std::collections::{HashMap, hash_map::Entry};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tauri::ipc::Channel;
 use tokio::sync::{oneshot, watch};
 use tt_contracts::extension_tools::{
     ExtensionTool, ExtensionToolCall, ExtensionToolDefinition, ExtensionToolEvent,
@@ -14,9 +13,11 @@ use tt_ports::extension_tools::ExtensionTools;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
+type SendEvent = dyn Fn(ExtensionToolEvent) -> Result<(), String> + Send + Sync;
+
 struct Registration {
     tool: ExtensionTool,
-    channel: Channel<ExtensionToolEvent>,
+    channel: Arc<SendEvent>,
     owner: String,
 }
 
@@ -33,16 +34,16 @@ struct BridgeState {
 
 /// Page-owned callbacks and their outstanding IPC receipts. Tool policy stays in application.
 #[derive(Default)]
-pub(crate) struct AgentExtensionTools {
+pub struct AgentExtensionTools {
     state: Mutex<BridgeState>,
 }
 
 impl AgentExtensionTools {
-    pub(crate) fn register(
+    pub fn register(
         &self,
         owner: &str,
         definition: ExtensionToolDefinition,
-        channel: Channel<ExtensionToolEvent>,
+        channel: impl Fn(ExtensionToolEvent) -> Result<(), String> + Send + Sync + 'static,
     ) -> Result<ToolId, DomainError> {
         let tool = definition.into_tool()?;
         let id = tool.descriptor.id.clone();
@@ -54,7 +55,7 @@ impl AgentExtensionTools {
             Entry::Vacant(entry) => {
                 entry.insert(Registration {
                     tool,
-                    channel,
+                    channel: Arc::new(channel),
                     owner: owner.to_owned(),
                 });
                 Ok(id)
@@ -62,7 +63,7 @@ impl AgentExtensionTools {
         }
     }
 
-    pub(crate) fn set_enabled(
+    pub fn set_enabled(
         &self,
         owner: &str,
         tool_id: &ToolId,
@@ -82,12 +83,7 @@ impl AgentExtensionTools {
         Ok(())
     }
 
-    pub(crate) fn resolve(
-        &self,
-        owner: &str,
-        request_id: &str,
-        result: ExtensionToolReply,
-    ) -> bool {
+    pub fn resolve(&self, owner: &str, request_id: &str, result: ExtensionToolReply) -> bool {
         let mut state = self.state.lock().expect("extension tool bridge poisoned");
         if !state
             .pending
@@ -105,7 +101,7 @@ impl AgentExtensionTools {
             .is_ok()
     }
 
-    pub(crate) fn clear_page(&self, owner: &str) {
+    pub fn clear_page(&self, owner: &str) {
         let removed = {
             let mut state = self.state.lock().expect("extension tool bridge poisoned");
             state.pending.retain(|_, pending| pending.owner != owner);
@@ -114,7 +110,7 @@ impl AgentExtensionTools {
                 .extract_if(|_, registration| registration.owner == owner)
                 .collect::<Vec<_>>()
         };
-        // Dropping a Channel can also dispatch to the WebView.
+        // A transport callback can run cleanup when dropped.
         drop(removed);
     }
 }
@@ -161,8 +157,8 @@ impl ExtensionTools for AgentExtensionTools {
             channel
         };
 
-        // Channel::send can block on native dispatch and does not confirm JS execution.
-        if let Err(error) = channel.send(ExtensionToolEvent::Call {
+        // Sending an event does not confirm that the callback executed.
+        if let Err(error) = channel(ExtensionToolEvent::Call {
             request_id: request_id.clone(),
             call,
         }) {
@@ -192,9 +188,7 @@ impl ExtensionTools for AgentExtensionTools {
             .expect("extension tool bridge poisoned")
             .pending
             .remove(&request_id);
-        if abort_frontend
-            && let Err(error) = channel.send(ExtensionToolEvent::Cancel { request_id })
-        {
+        if abort_frontend && let Err(error) = channel(ExtensionToolEvent::Cancel { request_id }) {
             tracing::warn!("Failed to deliver extension tool cancellation: {error}");
         }
         result
@@ -203,10 +197,7 @@ impl ExtensionTools for AgentExtensionTools {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use serde_json::{Value, json};
-    use tauri::ipc::InvokeResponseBody;
     use tokio::sync::mpsc;
     use tt_contracts::extension_tools::ExtensionToolTarget;
     use tt_domain::models::tool::AgentToolScope;
@@ -220,13 +211,10 @@ mod tests {
     ) {
         let bridge = Arc::new(AgentExtensionTools::default());
         let (sender, receiver) = mpsc::unbounded_channel();
-        let channel = Channel::new(move |body| {
-            let InvokeResponseBody::Json(body) = body else {
-                panic!("expected JSON")
-            };
-            sender.send(serde_json::from_str(&body).unwrap()).unwrap();
+        let channel = move |event| {
+            sender.send(serde_json::to_value(event).unwrap()).unwrap();
             Ok(())
-        });
+        };
         let tool_id = bridge
             .register(
                 "main",

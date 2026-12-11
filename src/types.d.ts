@@ -1315,8 +1315,8 @@ type TauriTavernLayoutSnapshot = {
 
 type TauriTavernLayoutApi = {
     snapshot: () => TauriTavernLayoutSnapshot;
-    /** Project Contract: native content viewport PNG; caller waits for paint. */
-    capture: () => Promise<Blob>;
+    /** Native content viewport PNG; absent on the HTTP host. Caller waits for paint. */
+    capture?: () => Promise<Blob>;
     subscribe: (
         handler: (snapshot: TauriTavernLayoutSnapshot) => void,
     ) => Promise<TauriTavernHostUnsubscribe>;

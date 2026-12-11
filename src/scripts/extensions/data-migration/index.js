@@ -1,4 +1,5 @@
 import { renderExtensionTemplateAsync } from '../../extensions.js';
+import { downloadInBrowser } from '../../file-export.js';
 import { t, translate } from '../../i18n.js';
 import { Popup } from '../../popup.js';
 import { getActiveIosPolicyActivationReport } from '../../tauritavern/ios-policy.js';
@@ -82,16 +83,7 @@ async function startImportJob() {
 
 async function saveExportArchive(jobId) {
     if (isServerEnv()) {
-        const response = await fetch(`/api/tauritavern/data-migration/export/download?id=${encodeURIComponent(jobId)}`);
-        if (!response.ok) throw new Error(await readFailureMessage(response));
-        const blob = await response.blob();
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement('a');
-        anchor.href = url;
-        anchor.download = `TauriTavern-${jobId}.zip`;
-        anchor.click();
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
-        return { delivered: true };
+        return downloadInBrowser(`/api/tauritavern/data-migration/export/download?id=${encodeURIComponent(jobId)}`, `TauriTavern-${jobId}.zip`);
     }
     const response = await fetch('/api/extensions/data-migration/export/save', {
         method: 'POST',

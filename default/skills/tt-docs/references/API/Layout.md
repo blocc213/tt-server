@@ -56,6 +56,8 @@ iOS 27.1+ 上，系统在内容视口之外给出 bar 区域时（目前为 iPho
 
 调用方负责等待重绘，原生接口只读取像素。macOS 使用 ScreenCaptureKit 捕获本进程窗口并裁至内容视口，无需屏幕录制授权；iOS 使用 WK snapshot，其他平台使用各自的原生截图接口。失败直接拒绝 Promise，Web Host 以 `Unsupported` 拒绝。
 
+`tauritavern-server` 在普通浏览器中不提供 `layout.capture`。需要截图的调用方应检查该方法是否存在，不以 DOM 重绘代替真实像素，也不请求分享屏幕。
+
 ## 旧契约
 
 - `ime.activeSurface` 与 `ime.kind` 已移除。

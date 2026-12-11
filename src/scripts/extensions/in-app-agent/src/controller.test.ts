@@ -11,7 +11,7 @@ function message(seq: number, role: 'user' | 'assistant' = 'assistant'): TauriTa
 }
 
 function harness(selectionId?: string | null) {
-    const profile = createAssistantProfile();
+    const profile = createAssistantProfile([]);
     profile.model = { mode: 'connectionRef', connectionRef: 'model', modelId: 'test' };
     const state = {
         messages: [] as TauriTavernAgentSessionMessage[],
@@ -59,7 +59,7 @@ function harness(selectionId?: string | null) {
         load: () => state.selectionId,
         save: sessionId => { state.selectionId = sessionId; },
     };
-    return { controller: createInAppAgentController({ agent, selection }), state, agent };
+    return { controller: createInAppAgentController({ agent, selection, toolIds: [] }), state, agent };
 }
 
 const response: TauriTavernAgentRunLiveResponse = {

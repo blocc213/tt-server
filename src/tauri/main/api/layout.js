@@ -1,4 +1,5 @@
 // @ts-check
+import { isServerEnv } from '../../../tauri-bridge.js';
 import { readByteResponse } from '../kernel/byte-protocol.js';
 
 /**
@@ -44,10 +45,10 @@ export function installLayoutApi(api, context) {
     };
     api.layout = {
         snapshot: readSnapshot,
-        async capture() {
+        ...(!isServerEnv() && { capture: async () => {
             const bytes = readByteResponse(await context.safeInvoke('capture_content_viewport'));
             return new Blob([bytes], { type: 'image/png' });
-        },
+        } }),
         async subscribe(handler) {
             if (typeof handler !== 'function') throw new TypeError('handler must be a function');
             if (subscribers.size === 0) {

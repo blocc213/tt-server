@@ -9,7 +9,7 @@
 - 端点许可改为按来源（origin）记录；vector、SD、翻译、TTS、MCP 发现/刷新/测试与 Legacy MCP 调用与桌面一样先检查许可。导入来源许可沿用同一 403 + 确认 + 重试流程（`grant_import_source`）。
 - 新增服务器命令：Text Completion（status/props/generate/stream/encode/Ollama 与 TabbyAPI 下载）、AI Horde、CORS 代理（`/rpc-raw/send_cors_proxy_request`）、`count_text_tokens`、`list_world_info`、OpenRouter 提供方/授权码交换、请求预览、LLM 日志结构化视图、`stage_content_from_url`/`open_staged_file`。
 - LLM 交换的可读视图从桌面日志模块移入 `tt-adapter-provider-http::llm_exchange_view`，桌面日志、请求预览与服务器 `/llmlog` 共用同一投影。
-- 原生专属命令不暴露：抽屉栏、系统分享 staging、目录选择、Agent 实时投影（`open/stream_agent_run_live_projection`，前端在服务器模式下明确报不可用）。
+- 原生专属命令不暴露：抽屉栏、系统分享 staging、目录选择与视口截图。Agent 工具回调和实时投影使用按页面隔离的 HTTP 流，见 [Agent API](API/Agent.md#注册扩展工具)。
 - 浏览器启动时跳过仅用于原生应用崩溃恢复的安全模式提示，启动失败对话框不提供进入安全模式的入口；服务器不暴露相关 RPC。
 - 浏览器启动数据包含由共享宿主策略和后端类型定义生成的聊天补全来源与文本补全类型列表，与原生应用使用同一契约。
 - 浏览器宿主的平台标识为 `browser`：CodeMirror 编辑器按页面内方式挂载（与 WebKit 宿主相同），修复世界书等条目内容在服务器模式下显示为空白。
@@ -23,7 +23,7 @@
 - 浏览器保留设置按钮和后台生成开关；原生 Android 的前台服务/AI 通知生命周期完全沿用 upstream 2.4。原生窗口、LAN Sync、文件选择/系统交付与调试包不作为服务器 RPC 暴露。
 - 浏览器迁移导入通过受限 staging，导出通过 HTTP 下载；保留 upstream 归档 artifact 的领取生命周期和密钥/暂存目录排除策略。
 - 升级不带入生成 schemas、Gradle 缓存或本地私有调查计划；部署与用户数据不属于源码合并范围。
-- 原生 Channel 依赖的 Agent 实时投影/运行交互与浏览器扩展工具回调在服务器界面明确提示不可用；不伪装空成功。MCP、SearXNG、vector 等无 Channel 的服务沿共享实现接入。
+- MCP、SearXNG、vector 等服务沿共享实现接入。
 - 自定义网络端点使用 upstream 访问许可模型；服务器许可记录位于专用 `.server-security`，不包含于导出且归档导入拒绝该路径，避免从归档授予网络权限。
 - 真实浏览器启动不注册 native graceful-exit 监听，但保留 pagehide/beforeunload 的持久化 flush。核心模板和扩展模板由 `read_frontend_template` / `read_frontend_extension_template` 共享模板服务读取；模板资源限定于前端目录，拒绝路径穿越与符号链接越界。
 - 浏览器支持 `/backendlog`、`/llmlog`（`/apilog`）与设置页对应按钮：服务器在内存保留最近 800 条后端日志（与 stdout 同一过滤）和最近 `dev.llm_api_keep` 条 LLM 请求/响应（与控制台日志相同脱敏，重启即清空），前端以 1 s 轮询按 `id` 增量拉取代替 Tauri 事件。调试包导出仍不暴露。

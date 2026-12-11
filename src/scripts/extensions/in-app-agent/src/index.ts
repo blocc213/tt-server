@@ -8,7 +8,6 @@ import { assistantSelection, createAssistantActions, requireContext } from './ho
 import { createInteractionCursor } from '@tauritavern/app-use';
 import '@tauritavern/app-use/cursor.css';
 import '../style.css';
-import { isServerEnv } from '../../../../tauri-bridge.js';
 
 const host = window.__TAURITAVERN__;
 if (host?.ready == null) throw new Error('in-app-agent: Host readiness is unavailable');
@@ -18,23 +17,23 @@ if (!api?.agent || !api.dev || !api.extension || !api.layout) throw new Error('i
 const hostApi: TauriTavernHostApi = api;
 const { agent, dev } = api;
 const context = requireContext();
-const controller = createAssistantController();
-const cursor = createInteractionCursor(() => context.Popup.util.getTopmostModalLayer());
-const unsubscribeCursor = controller.subscribe(() => {
-    const { activeRun, startingSessionId } = controller.getSnapshot();
-    if (!activeRun && startingSessionId === undefined) cursor.clear();
-});
 let pageReady = false;
-if (!isServerEnv()) await registerAssistantTools(api, agent.tools, dev.frontendLogs, () => pageReady, context.scrollChatSurfaceTo, (point, toolContext) => {
+const toolIds = await registerAssistantTools(api, agent.tools, dev.frontendLogs, () => pageReady, context.scrollChatSurfaceTo, (point, toolContext) => {
     const { activeRun, startingSessionId } = controller.getSnapshot();
     if (activeRun?.runId === toolContext.runId
         || (toolContext.target.kind === 'session' && startingSessionId === toolContext.target.sessionId)) {
         cursor.move(point);
     }
 });
+const controller = createAssistantController();
+const cursor = createInteractionCursor(() => context.Popup.util.getTopmostModalLayer());
+const unsubscribeCursor = controller.subscribe(() => {
+    const { activeRun, startingSessionId } = controller.getSnapshot();
+    if (!activeRun && startingSessionId === undefined) cursor.clear();
+});
 
 export function createAssistantController() {
-    return createInAppAgentController({ agent, selection: assistantSelection });
+    return createInAppAgentController({ agent, selection: assistantSelection, toolIds });
 }
 
 context.eventSource.once(context.eventTypes.APP_READY, () => {
@@ -52,14 +51,11 @@ async function mount() {
         import(drawerUrl /* webpackIgnore: true */) as Promise<DrawerState>,
     ]);
     const drawer = installAssistantDrawer(drawers);
-    if (isServerEnv()) {
-        drawer.mount.textContent = 'In-app Agent browser extension tools and live projection are not available on server host. Use a native host.';
-        return;
-    }
     const root = createRoot(drawer.mount);
     root.render(createElement(AssistantApp, { controller, actions, drawer }));
-    window.addEventListener('pagehide', () => {
+    window.addEventListener('pagehide', event => {
+        if (event.persisted) return;
         unsubscribeCursor(); cursor.clear();
         root.unmount(); controller.dispose(); drawer.dispose();
-    }, { once: true });
+    });
 }

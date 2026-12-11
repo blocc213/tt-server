@@ -9,7 +9,6 @@ use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 use tauri::{App, Manager, WebviewWindow, WebviewWindowBuilder};
 
 use crate::app::{AppState, HostEnvironment, SafeMode, StartupProfile};
-use crate::infrastructure::agent_extension_tools::AgentExtensionTools;
 use crate::infrastructure::assets::{
     BundledResources, list_default_files_under, map_resource_error,
     normalize_resource_relative_path, read_resource_text,
@@ -19,6 +18,7 @@ use crate::infrastructure::paths::{RuntimeMode, RuntimePaths};
 use crate::presentation::commands as c;
 use tt_adapter_http::HttpClientPool;
 use tt_adapter_storage_core::commit_stage::PageGeneration;
+use tt_application::services::agent_extension_tools::AgentExtensionTools;
 use tt_application::services::bundled_template_service::BundledTemplateService;
 use tt_contracts::lan_discovery::LanDiscoveredDevice;
 use tt_contracts::sync::SyncJobEvent;

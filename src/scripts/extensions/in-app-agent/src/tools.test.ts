@@ -1,5 +1,6 @@
 import { afterEach, expect, rs, test } from '@rstest/core';
 import { registerAssistantTools } from './tools';
+import { createAssistantProfile } from './profile';
 
 afterEach(() => {
     document.body.style.removeProperty('visibility');
@@ -18,7 +19,7 @@ async function registerTools(entries: TauriTavernFrontendLogEntry[] = []) {
         list: () => Promise.resolve({ tools: [], diagnostics: [] }),
     };
     const setConsoleCaptureEnabled = rs.fn(() => Promise.resolve());
-    await registerAssistantTools(api, tools, {
+    const toolIds = await registerAssistantTools(api, tools, {
         list: () => Promise.resolve(entries),
         getConsoleCaptureEnabled: () => Promise.resolve(false),
         setConsoleCaptureEnabled,
@@ -28,8 +29,19 @@ async function registerTools(entries: TauriTavernFrontendLogEntry[] = []) {
         runId: 'run', invocationId: 'inv_root', callId: 'call', target: { kind: 'session', sessionId: 'session' },
         signal: new AbortController().signal, attachImage: () => {},
     };
-    return { handlers, context, setConsoleCaptureEnabled };
+    return { handlers, context, setConsoleCaptureEnabled, toolIds };
 }
+
+test('hosts without viewport capture still register page tools and omit capture from the first-use profile', async () => {
+    const { handlers, toolIds } = await registerTools();
+    const profile = createAssistantProfile(toolIds);
+    expect(handlers.has('app.capture')).toBe(false);
+    expect(profile.tools.allow).not.toContain('extension/in-app-agent:app.capture');
+    for (const name of ['app.snapshot', 'app.interact', 'app.evaluate', 'app.read_logs']) {
+        expect(handlers.has(name)).toBe(true);
+        expect(profile.tools.allow).toContain(`extension/in-app-agent:${name}`);
+    }
+});
 
 test('log levels are filtered before the limit without changing console capture', async () => {
     const entries: TauriTavernFrontendLogEntry[] = [

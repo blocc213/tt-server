@@ -15,7 +15,6 @@ use crate::dto::agent_dto::{
     AgentSessionRunInput, AgentStartSessionRunDto,
 };
 use crate::errors::ApplicationError;
-use crate::services::agent_workspace_lifecycle_service::AgentRunActivity;
 use crate::services::prompt_assembly_service::{attach_frozen_run_input_snapshot, sha256_value};
 use tt_domain::models::agent::session::{
     AgentSession, AgentSessionMessage, AgentSessionMessageOrigin, NewAgentSessionMessage,
@@ -62,9 +61,10 @@ impl AgentRuntimeService {
         // Creation and deletion hold this same lock, keeping partial directories out of lists.
         let _admission = self.run_lifecycle_lock.lock().await;
         let sessions = self.session_repository.list_sessions().await?;
-        let active = self.active_run_ids().await?;
+        let active = self.list_active_runs().await;
         let mut active_runs = Vec::with_capacity(active.len());
-        for run_id in active {
+        for handle in active {
+            let run_id = handle.run_id;
             let run = self.run_repository.load_run(&run_id).await?;
             let Some(session_id) = run.target.session_id() else {
                 continue;

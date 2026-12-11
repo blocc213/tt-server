@@ -166,16 +166,11 @@ const EXPOSED_COMMANDS: &[&str] = &[
     "load_llm_connection",
     "save_llm_connection",
     "delete_llm_connection",
-    "start_agent_run",
-    "prepare_agent_prompt_assembly",
     "build_agent_current_model_connection_snapshot",
     "apply_agent_current_model_connection_snapshot",
     "list_agent_profiles",
-    "list_agent_tools",
-    "resolve_agent_system_prompt",
     "load_agent_profile",
     "diagnose_agent_profile",
-    "save_agent_profile",
     "delete_agent_profile",
     "repair_agent_profile_file",
     "retarget_agent_profile_preset_refs",
@@ -187,10 +182,6 @@ const EXPOSED_COMMANDS: &[&str] = &[
     "read_agent_run_events",
     "read_agent_workspace_file",
     "read_agent_model_turn",
-    "read_agent_prompt_assembly_request",
-    "resolve_agent_chat_commit",
-    "resolve_agent_prompt_assembly",
-    "resolve_agent_persistent_state_metadata_update",
     "prune_agent_chat_persistent_states",
     "download_skill_import_url",
     "list_skills",
@@ -1109,37 +1100,6 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
 
         // ---- agent runtime -------------------------------------------------------------
         // Mirrors crates/tauritavern/src/presentation/commands/agent_commands.rs.
-        // The browser drives runs by polling `read_agent_run_events`, so no
-        // event channel is needed.
-        "start_agent_run" => ok(state
-            .services
-            .agent_runtime_service
-            .start_run(arg(&args, "dto")?)
-            .await?),
-        "prepare_agent_prompt_assembly" => {
-            let dto: agent_dto::AgentPreparePromptAssemblyDto = arg(&args, "dto")?;
-            let services = &state.services;
-            let profile = services
-                .prompt_assembly_service
-                .resolve_profile(
-                    dto.profile_id.as_deref(),
-                    services.agent_runtime_service.tool_catalog(),
-                )
-                .await?;
-            let visible_tools = services
-                .agent_runtime_service
-                .visible_model_tools(&profile)
-                .await?;
-            ok(services
-                .prompt_assembly_service
-                .prepare_frontend_prompt_assembly(
-                    dto,
-                    profile,
-                    &visible_tools,
-                    tt_domain::models::agent::AgentInvocationExitPolicy::RunFinishAllowed,
-                )
-                .await?)
-        }
         "build_agent_current_model_connection_snapshot" => {
             let dto: agent_dto::AgentBuildCurrentModelConnectionSnapshotDto = arg(&args, "dto")?;
             ok(
@@ -1176,25 +1136,6 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
                 issues: list.issues,
             })
         }
-        "list_agent_tools" => ok(state
-            .services
-            .agent_runtime_service
-            .tool_catalog_items(
-                opt_arg::<agent_dto::AgentListToolsDto>(&args, "dto")?
-                    .unwrap_or_default()
-                    .context,
-            )
-            .await?),
-        "resolve_agent_system_prompt" => {
-            let dto: agent_dto::AgentResolveSystemPromptDto = arg(&args, "dto")?;
-            ok(agent_dto::AgentResolveSystemPromptResultDto {
-                agent_system_prompt: state
-                    .services
-                    .agent_runtime_service
-                    .resolve_agent_system_prompt(dto.profile_id.as_deref())
-                    .await?,
-            })
-        }
         "load_agent_profile" => {
             let dto: agent_dto::AgentProfileIdDto = arg(&args, "dto")?;
             ok(agent_dto::AgentLoadProfileResultDto {
@@ -1214,14 +1155,6 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
                     &dto.profile_id,
                     state.services.agent_runtime_service.tool_catalog(),
                 )
-                .await?)
-        }
-        "save_agent_profile" => {
-            let dto: agent_dto::AgentSaveProfileDto = arg(&args, "dto")?;
-            ok(state
-                .services
-                .agent_runtime_service
-                .save_profile(dto.profile)
                 .await?)
         }
         "delete_agent_profile" => {
@@ -1296,26 +1229,6 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
             .services
             .agent_runtime_service
             .read_model_turn(arg(&args, "dto")?)
-            .await?),
-        "read_agent_prompt_assembly_request" => ok(state
-            .services
-            .agent_runtime_service
-            .read_prompt_assembly_request(arg(&args, "dto")?)
-            .await?),
-        "resolve_agent_chat_commit" => ok(state
-            .services
-            .agent_runtime_service
-            .resolve_chat_commit(arg(&args, "dto")?)
-            .await?),
-        "resolve_agent_prompt_assembly" => ok(state
-            .services
-            .agent_runtime_service
-            .resolve_prompt_assembly(arg(&args, "dto")?)
-            .await?),
-        "resolve_agent_persistent_state_metadata_update" => ok(state
-            .services
-            .agent_runtime_service
-            .resolve_persistent_state_metadata_update(arg(&args, "dto")?)
             .await?),
         "prune_agent_chat_persistent_states" => {
             prune_agent_chat_persistent_states(state, arg(&args, "dto")?).await

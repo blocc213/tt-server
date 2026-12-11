@@ -1,6 +1,5 @@
 use super::*;
 
-use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::sync::mpsc;
 use tt_application::dto::agent_dto::{AgentCancelRunDto, AgentReadSessionDto, AgentSaveProfileDto};
 use tt_contracts::extension_tools::{ExtensionToolDefinition, ExtensionToolReply};
@@ -17,13 +16,10 @@ fn register_tool(
     contexts: Vec<AgentToolScope>,
 ) -> (ToolId, mpsc::UnboundedReceiver<Value>) {
     let (sender, receiver) = mpsc::unbounded_channel();
-    let channel = Channel::new(move |body| {
-        let InvokeResponseBody::Json(body) = body else {
-            panic!("expected JSON tool event")
-        };
-        sender.send(serde_json::from_str(&body).unwrap()).unwrap();
+    let channel = move |event| {
+        sender.send(serde_json::to_value(event).unwrap()).unwrap();
         Ok(())
-    });
+    };
     let id = fixture.extension_tools.register("main", ExtensionToolDefinition {
                 returns_images: false,
         extension_id: extension_id.into(),

@@ -1,4 +1,5 @@
 // Application services
+pub mod agent_extension_tools;
 pub mod agent_identity;
 pub mod agent_model_gateway;
 pub mod agent_profile_diagnostic_service;

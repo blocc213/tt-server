@@ -1,8 +1,12 @@
 // @ts-check
 
 import { extractErrorText } from '../../../scripts/util/command-error-utils.js';
-import { createChannel } from '../../../tauri-bridge.js';
+import { createChannel, isServerEnv } from '../../../tauri-bridge.js';
+import { createServerToolRegistry } from './agent-server-tools.js';
 import { encodeBytesToBase64 } from '../binary-utils.js';
+
+/** @typedef {Parameters<TauriTavernAgentToolsApi['register']>[1]} Execute */
+/** @typedef {{ requestId: string; call: Omit<TauriTavernExtensionToolContext, 'signal' | 'attachImage'> & { arguments: Record<string, TauriTavernJsonValue> } }} ToolCall */
 
 /**
  * @param {{
@@ -12,6 +16,57 @@ import { encodeBytesToBase64 } from '../binary-utils.js';
  * @returns {TauriTavernAgentToolsApi}
  */
 export function createAgentToolsApi({ safeInvoke, channelFactory = createChannel }) {
+    /** @type {Map<string, AbortController>} */
+    const pending = new Map();
+    const server = isServerEnv() ? createServerToolRegistry(dispatch, () => {
+        for (const controller of pending.values()) controller.abort();
+        pending.clear();
+    }) : null;
+
+    /** @param {ToolCall} event @param {Execute | undefined} execute */
+    async function executeCall({ requestId, call }, execute) {
+        const controller = new AbortController();
+        pending.set(requestId, controller);
+        try {
+            /** @type {Blob[]} */
+            const attached = [];
+            if (!execute) throw new Error('Extension tool is not registered on this page');
+            const value = await execute(call.arguments, {
+                runId: call.runId,
+                invocationId: call.invocationId,
+                callId: call.callId,
+                target: call.target,
+                signal: controller.signal,
+                attachImage: image => { attached.push(image); },
+            });
+            const images = await Promise.all(attached.map(async image => ({ data: encodeBytesToBase64(await image.arrayBuffer()) })));
+            if (controller.signal.aborted) return;
+            await safeInvoke('resolve_agent_extension_tool_call', {
+                dto: { requestId, result: { kind: 'value', value: value === undefined ? null : value, images } },
+            });
+        } catch (error) {
+            if (controller.signal.aborted) return;
+            await safeInvoke('resolve_agent_extension_tool_call', {
+                dto: { requestId, result: { kind: 'error', message: extractErrorText(error) } },
+            });
+        } finally {
+            pending.delete(requestId);
+        }
+    }
+
+    /** @param {any} event @param {Execute | undefined} execute */
+    function dispatch(event, execute) {
+        if (event.type === 'cancel') {
+            pending.get(event.requestId)?.abort();
+            pending.delete(event.requestId);
+            return;
+        }
+        if (event.type !== 'call') throw new Error(`Unknown extension tool event: ${event.type}`);
+        return executeCall(event, execute).catch(error => {
+            console.error('[AgentTools] Failed to submit extension tool result', error);
+        });
+    }
+
     return {
         list(options) {
             return options === undefined
@@ -19,54 +74,13 @@ export function createAgentToolsApi({ safeInvoke, channelFactory = createChannel
                 : safeInvoke('list_agent_tools', { dto: options });
         },
         setEnabled(toolId, enabled) {
+            if (server) return server.setEnabled(toolId, enabled);
             return safeInvoke('set_agent_extension_tool_enabled', { dto: { toolId, enabled } });
         },
         async register(definition, execute) {
             if (typeof execute !== 'function') throw new TypeError('An extension tool execute function is required');
-            /** @type {Map<string, AbortController>} */
-            const pending = new Map();
-
-            /** @param {{ requestId: string; call: Omit<TauriTavernExtensionToolContext, 'signal' | 'attachImage'> & { arguments: Record<string, TauriTavernJsonValue> } }} event */
-            async function executeCall({ requestId, call }) {
-                const controller = new AbortController();
-                pending.set(requestId, controller);
-                try {
-                    /** @type {Blob[]} */
-                    const attached = [];
-                    const value = await execute(call.arguments, {
-                        runId: call.runId,
-                        invocationId: call.invocationId,
-                        callId: call.callId,
-                        target: call.target,
-                        signal: controller.signal,
-                        attachImage: image => { attached.push(image); },
-                    });
-                    const images = await Promise.all(attached.map(async image => ({ data: encodeBytesToBase64(await image.arrayBuffer()) })));
-                    if (!pending.has(requestId)) return;
-                    await safeInvoke('resolve_agent_extension_tool_call', {
-                        dto: { requestId, result: { kind: 'value', value: value === undefined ? null : value, images } },
-                    });
-                } catch (error) {
-                    if (!pending.has(requestId)) return;
-                    await safeInvoke('resolve_agent_extension_tool_call', {
-                        dto: { requestId, result: { kind: 'error', message: extractErrorText(error) } },
-                    });
-                } finally {
-                    pending.delete(requestId);
-                }
-            }
-
-            const channel = channelFactory(event => {
-                if (event.type === 'cancel') {
-                    const controller = pending.get(event.requestId);
-                    pending.delete(event.requestId);
-                    controller?.abort();
-                    return;
-                }
-                return executeCall(event).catch(error => {
-                    console.error('[AgentTools] Failed to submit extension tool result', error);
-                });
-            });
+            if (server) return server.register(definition, execute);
+            const channel = channelFactory(event => dispatch(event, execute));
             await safeInvoke('register_agent_extension_tool', { definition, channel });
         },
     };

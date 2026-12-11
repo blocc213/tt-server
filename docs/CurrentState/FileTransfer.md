@@ -1,10 +1,10 @@
 # 文件导入与导出
 
-宿主提供两个能力：**选取**用户文件，以及**交付**已经生成完毕的文件。功能代码提供用途、内容和建议文件名；系统面板、URI 授权与文件复制集中在 host 的 `platform/file_transfer`。
+宿主提供两个能力：**选取**用户文件，以及**交付**已经生成完毕的文件。功能代码提供用途、内容和建议文件名；原生应用的系统面板、URI 授权与文件复制集中在 `platform/file_transfer`，HTTP 服务器宿主使用浏览器的文件选择与下载。
 
 ## 1. 规则
 
-- **谁产出文件，谁发起交付。** Rust 产出的文件由对应命令交付。前端发起的交付有两种：页面可读的字节先暂存，再调用 `deliver_staged_file`；远程图片由 `download_remote_file` 下载进宿主区，页面按响应类型命名后凭句柄调用 `deliver_remote_file`。
+- **谁产出文件，谁发起交付。** 原生应用中，Rust 产出的文件由对应命令交付；页面可读的字节先暂存，再调用 `deliver_staged_file`；远程图片由 `download_remote_file` 下载进宿主区，页面按响应类型命名后凭句柄调用 `deliver_remote_file`。服务器模式中，页面 Blob 转为下载链接，不上传暂存；服务器产出的归档可通过 HTTP 交付。
 - **交付消费源文件。** 保存、取消或失败都会结束本次产物。
 - **交付结果为 `{ delivered }`。** 完成目标写入或系统交接后为 `true`，取消为 `false`，失败抛错。目标是普通文件时，同步落盘后才算完成。
 - **选取按用途过滤。** 角色卡、Skill 归档、数据归档分别映射为各平台的过滤条件；文件内容由导入方校验。目录只在桌面选取：Skill 目录与数据目录。
@@ -19,6 +19,7 @@
 | Windows / macOS / Linux | dialog 插件返回路径，复制进暂存；数据归档与数据目录原地使用；Skill 目录只复制其中的 Skill 包 | 保存面板；同卷时移动，跨卷时复制 |
 | Android / OpenHarmony | dialog 插件返回带授权的 URI，通过 fs 插件打开 fd 后复制进暂存 | 保存面板授权目标 URI，通过 fd 写入 |
 | iOS | Document Picker 生成副本，移动进暂存 | Share Sheet；源文件以交付名移入宿主区的独立目录后交接 |
+| HTTP 服务器 / 浏览器 | 浏览器文件选择器 | `a[download]` 交给浏览器下载管理器，包含同源 iframe 中的链接；完成交接不代表用户已将文件写入磁盘 |
 
 Android 的 content URI 不带文件名，由 `ContentUriPlugin` 查询 `DISPLAY_NAME` 得到。分享给应用的 PNG 卡由 Kotlin 记下 URI，页面只收到分享 id；`stage_shared_file` 凭 id 向 `ContentUriPlugin` 取回 URI，在分享授权有效期间复制进暂存。
 
@@ -47,11 +48,11 @@ iOS 的 Share Sheet 交接文件本身，接收方按文件名命名，不采用
 
 | 产物或来源 | 入口 |
 | --- | --- |
-| `download()`、同源 `a[download]`、Android 图片长按（页面可读来源）、Skill 与 Agent 导出 | `deliverBlob()` |
+| `download()`（世界书、预设等）、Skill 与 Agent 导出；原生应用中的同源 `a[download]`、Android 图片长按（页面可读来源） | `deliverBlob()` |
 | Android 图片长按（远程图片） | `deliverRemoteFile()`：`download_remote_file` 后调用 `deliver_remote_file` |
-| 数据归档导出 | 任务完成后调用 `save_export_data_archive`：领取产物，交付，再标记为已处置 |
+| 数据归档导出 | 任务完成后，原生应用调用 `save_export_data_archive`；浏览器直接下载 `/api/tauritavern/data-migration/export/download?id=…`，服务器领取并流式交付归档，页面不读取整个 ZIP |
 | 数据归档导入 | `import_data_archive_from_picker` |
-| 用户备份 | `export_user_backup_archive` |
+| 用户备份 | 原生应用调用 `export_user_backup_archive`；HTTP 服务器的 `POST /api/users/backup` 返回 ZIP 附件 |
 | 调试包 | `devlog_export_bundle` |
 | 角色卡导入（选取、Android 分享、URL） | `api.characterCards` 得到 `StagedFile`，再经 `processDroppedFiles` 导入 |
 | 世界书导入（URL） | `api.characterCards.contentFromUrl` 得到 `File`，再经 `importWorldInfo` 导入 |
