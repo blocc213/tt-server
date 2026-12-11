@@ -34,6 +34,9 @@ pub enum ServerError {
     #[error("{0}")]
     TooManyRequests(String),
 
+    #[error("Browser tool connection is no longer active")]
+    ToolConnectionLost,
+
     #[error("{0}")]
     Internal(String),
 }
@@ -50,6 +53,7 @@ impl ServerError {
             }
             Self::Cancelled(_) => StatusCode::REQUEST_TIMEOUT,
             Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::ToolConnectionLost => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

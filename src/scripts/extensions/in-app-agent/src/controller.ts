@@ -5,6 +5,7 @@ import type { AssistantRun } from './session-state';
 type Agent = Pick<TauriTavernAgentApi, 'sessions' | 'readEvents' | 'subscribe' | 'subscribeLiveProjection' | 'cancel'>;
 export type AssistantSelection = { load: () => string | null | undefined; save: (sessionId: string | null) => void };
 type ActiveRun = AssistantRun & { sessionId: string };
+type LiveProjection = { responses: Map<string, TauriTavernAgentRunLiveResponse>; unsubscribe?: TauriTavernHostUnsubscribe };
 const PAGE_SIZE = 50;
 
 function mergeEvents(read: TauriTavernAgentRunEvent[], observed: TauriTavernAgentRunEvent[]): TauriTavernAgentRunEvent[] {
@@ -31,7 +32,7 @@ export type AssistantSnapshot = {
 };
 
 // One owner for Session IO and its drafts. Navigation never owns the running task.
-export function createInAppAgentController({ agent, selection, toolIds }: { agent: Agent; selection: AssistantSelection; toolIds: string[] }) {
+export function createInAppAgentController({ agent, selection, toolIds, waitForTools }: { agent: Agent; selection: AssistantSelection; toolIds: string[]; waitForTools: () => Promise<void> }) {
     let snapshot: AssistantSnapshot = {
         initialized: false, busy: false, loading: false, error: null,
         profile: createAssistantProfile(toolIds), profileSaved: false, sessions: [], sessionId: null, draft: '',
@@ -39,10 +40,12 @@ export function createInAppAgentController({ agent, selection, toolIds }: { agen
     };
     const listeners = new Set<() => void>();
     const drafts = new Map<string | null, string>();
-    const responses = new Map<string, TauriTavernAgentRunLiveResponse>();
+    let projection: LiveProjection | null = null;
+    let projectionError: unknown = null;
+    let operationError: unknown = null;
     let disposed = false;
     let selectionEpoch = 0;
-    let subscriptions: TauriTavernHostUnsubscribe[] = [];
+    let unsubscribeEvents: TauriTavernHostUnsubscribe | null = null;
     let subscribedRunId: string | null = null;
     let taskEvents: TauriTavernAgentRunEvent[] = [];
     let refreshing: { epoch: number; requested: boolean; promise: Promise<void> } | null = null;
@@ -51,10 +54,11 @@ export function createInAppAgentController({ agent, selection, toolIds }: { agen
 
     function publish(patch: Partial<AssistantSnapshot>): void {
         if (disposed) return;
-        snapshot = { ...snapshot, ...patch };
+        if ('error' in patch) operationError = patch.error;
+        snapshot = { ...snapshot, ...patch, error: operationError ?? projectionError };
         snapshot.draft = drafts.get(snapshot.sessionId) ?? '';
-        snapshot.responses = snapshot.activeRun?.sessionId === snapshot.sessionId
-            ? pendingResponses(responses, snapshot.activeRun.runId, snapshot.messages) : [];
+        snapshot.responses = projection && snapshot.activeRun?.sessionId === snapshot.sessionId
+            ? pendingResponses(projection.responses, snapshot.activeRun.runId, snapshot.messages) : [];
         for (const listener of listeners) listener();
     }
     function reportError(error: unknown): void { publish({ error }); }
@@ -69,11 +73,40 @@ export function createInAppAgentController({ agent, selection, toolIds }: { agen
         sessions.sort((a, b) => (b.lastUsedAt ?? b.createdAt).localeCompare(a.lastUsedAt ?? a.createdAt) || b.id.localeCompare(a.id));
         publish({ sessions });
     }
+    function release(unsubscribe?: TauriTavernHostUnsubscribe | null): void {
+        if (unsubscribe) void Promise.resolve(unsubscribe()).catch(reportError);
+    }
+    function closeProjection(): void {
+        const previous = projection;
+        projection = null;
+        projectionError = null;
+        release(previous?.unsubscribe);
+    }
+    function openProjection(handle: TauriTavernAgentSessionRunHandle): void {
+        const next: LiveProjection = { responses: new Map() };
+        projection = next;
+        projectionError = null;
+        const onError = (error: unknown) => {
+            if (projection !== next) return;
+            closeProjection();
+            projectionError = error;
+            publish({});
+        };
+        try {
+            const unsubscribe = agent.subscribeLiveProjection(handle.runId, update => {
+                if (projection !== next) return;
+                updateResponses(next.responses, update);
+                if (snapshot.sessionId === handle.sessionId) publish({});
+            }, { onError });
+            if (projection === next) next.unsubscribe = unsubscribe;
+            else release(unsubscribe);
+        } catch (error) { onError(error); }
+    }
     function detach(): void {
         subscribedRunId = null;
-        for (const unsubscribe of subscriptions) void Promise.resolve(unsubscribe()).catch(reportError);
-        subscriptions = [];
-        responses.clear();
+        closeProjection();
+        release(unsubscribeEvents);
+        unsubscribeEvents = null;
     }
     function attach(handle: TauriTavernAgentSessionRunHandle, events: TauriTavernAgentRunEvent[]): void {
         const status = events.map(progressStatus).reverse().find(value => value !== null) ?? handle.status;
@@ -92,7 +125,7 @@ export function createInAppAgentController({ agent, selection, toolIds }: { agen
             if (!owns()) return;
             reportError(error);
         };
-        subscriptions.push(agent.subscribe(handle.runId, event => {
+        unsubscribeEvents = agent.subscribe(handle.runId, event => {
             if (!owns() || event.seq <= (taskEvents.at(-1)?.seq ?? 0)) return;
             taskEvents = [...taskEvents, event];
             const terminal = terminalStatus(event);
@@ -105,15 +138,14 @@ export function createInAppAgentController({ agent, selection, toolIds }: { agen
             if (snapshot.sessionId === handle.sessionId && (terminal || event.type === 'session_message_appended')) {
                 void refresh().catch(reportError);
             }
-        }, { afterSeq: events.at(-1)?.seq ?? 0, onError }));
-        subscriptions.push(agent.subscribeLiveProjection(handle.runId, update => {
-            if (!owns()) return;
-            updateResponses(responses, update);
-            if (snapshot.sessionId === handle.sessionId) publish({});
-        }, { onError }));
+        }, { afterSeq: events.at(-1)?.seq ?? 0, onError });
+        openProjection(handle);
     }
     async function observe(handle: TauriTavernAgentSessionRunHandle): Promise<void> {
-        if (subscribedRunId === handle.runId) return;
+        if (subscribedRunId === handle.runId) {
+            if (!projection) openProjection(handle);
+            return;
+        }
         const { events } = await agent.readEvents({ runId: handle.runId, beforeSeq: Number.MAX_SAFE_INTEGER, limit: 100 });
         if (disposed || events.some(event => terminalStatus(event) !== null)) return;
         // Public Session callers retain independent runs; the assistant observes one task.
@@ -175,7 +207,8 @@ export function createInAppAgentController({ agent, selection, toolIds }: { agen
         // An ended run leaves the tail without a handle; keep the creation time observed for the same run.
         const createdAt = tail.activeRun?.createdAt ?? (snapshot.run?.runId === runId ? snapshot.run.createdAt : undefined);
         publish({ events, run: { runId, active, status, ...(createdAt === undefined ? {} : { createdAt }) } });
-        if (active && tail.activeRun && (!snapshot.activeRun || snapshot.activeRun.runId === runId)) {
+        // A Session read can see another page's task. Only a receipt or the active directory selects ours.
+        if (active && tail.activeRun && snapshot.activeRun?.runId === runId) {
             attach(tail.activeRun, events);
         } else if (!active && snapshot.activeRun?.runId === runId) {
             detach(); publish({ activeRun: null });
@@ -220,7 +253,7 @@ export function createInAppAgentController({ agent, selection, toolIds }: { agen
         if (snapshot.sessionId === sessionId) await refresh();
     }
     function assertIdle(): void {
-        if (snapshot.startingSessionId !== undefined || snapshot.activeRun || snapshot.busy) throw new Error('agent.session_busy: the assistant already has a task');
+        if (snapshot.startingSessionId !== undefined || snapshot.activeRun || snapshot.run?.active || snapshot.busy) throw new Error('agent.session_busy: the assistant already has a task');
     }
     async function action<T>(work: () => Promise<T>): Promise<T> {
         assertOpen();
@@ -256,7 +289,7 @@ export function createInAppAgentController({ agent, selection, toolIds }: { agen
             await refreshSessions();
         }),
         deleteSession: (sessionId: string) => action(async () => {
-            if (snapshot.activeRun?.sessionId === sessionId || snapshot.startingSessionId === sessionId) {
+            if (snapshot.activeRun?.sessionId === sessionId || snapshot.startingSessionId === sessionId || (snapshot.sessionId === sessionId && snapshot.run?.active)) {
                 throw new Error('agent.session_busy: stop the task before deleting its conversation');
             }
             await agent.sessions.delete({ sessionId });
@@ -266,6 +299,8 @@ export function createInAppAgentController({ agent, selection, toolIds }: { agen
             await refreshSessions();
         }),
         saveProfile: (profile: TauriTavernAgentProfileDefinition) => action(async () => {
+            await waitForTools();
+            assertOpen();
             await agent.sessions.profile.save(profile);
             publish({ profile: structuredClone(profile), profileSaved: true });
         }),
@@ -277,10 +312,12 @@ export function createInAppAgentController({ agent, selection, toolIds }: { agen
             assertIdle();
             let sessionId = snapshot.sessionId;
             drafts.set(sessionId, text);
+            const originEpoch = selectionEpoch;
             publish({ startingSessionId: sessionId, error: null });
             try {
+                await waitForTools();
+                assertOpen();
                 if (sessionId === null) {
-                    const originEpoch = selectionEpoch;
                     const { session } = await agent.sessions.create();
                     sessionId = session.id;
                     drafts.set(sessionId, text); drafts.delete(null);
@@ -310,10 +347,9 @@ export function createInAppAgentController({ agent, selection, toolIds }: { agen
             } catch (error) { reportError(error); throw error; }
             finally { publish({ startingSessionId: undefined }); }
         },
-        async cancel() {
+        async cancel(runId: string) {
             assertOpen();
-            const runId = snapshot.activeRun?.runId;
-            if (!runId) throw new Error('in-app-agent: no active run to cancel');
+            if (snapshot.activeRun?.runId !== runId) throw new Error('in-app-agent: this run is not the active assistant task');
             try { await agent.cancel(runId); }
             catch (error) { reportError(error); throw error; }
         },

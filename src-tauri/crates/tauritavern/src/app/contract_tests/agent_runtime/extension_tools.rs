@@ -28,7 +28,7 @@ fn register_tool(
         input_schema: json!({"type": "object", "properties": {"query": {"type": "string"}}}),
         contexts,
         enabled: true,
-    }, channel).unwrap();
+    }, false, channel).unwrap();
     (id, receiver)
 }
 
@@ -243,7 +243,7 @@ async fn session_filters_tools_and_preserves_profile_choices_when_extensions_are
 
     fixture
         .extension_tools
-        .set_enabled("main", &tool_id, false)
+        .set_enabled("main", &tool_id, false, None)
         .unwrap();
     let input = prepare_input(
         &fixture,
@@ -264,7 +264,7 @@ async fn session_filters_tools_and_preserves_profile_choices_when_extensions_are
 
     fixture
         .extension_tools
-        .set_enabled("main", &tool_id, true)
+        .set_enabled("main", &tool_id, true, None)
         .unwrap();
     let input = prepare_input(
         &fixture,

@@ -206,8 +206,7 @@ async fn run(
             .resolve_persistent_state_metadata_update(arg(&args, "dto")?)
             .await?),
         "resume_agent_run" => ok(runtime()?.resume_run(arg(&args, "dto")?).await?),
-        "finish_agent_run_presentation" => ok(owned_runtime()
-            .await?
+        "finish_agent_run_presentation" => ok(runtime()?
             .finish_run_presentation(arg(&args, "dto")?)
             .await?),
         "list_active_agent_runs" => ok(runtime()?.list_active_runs().await),
@@ -218,15 +217,17 @@ async fn run(
             ok(runtime()?.prepare_session_run(arg(&args, "dto")?).await?)
         }
         "start_agent_session_run" => ok(runtime()?.start_session_run(arg(&args, "dto")?).await?),
-        "register_agent_extension_tool" => {
-            ok(s.agent_pages.register(owner, arg(&args, "definition")?)?)
-        }
-        "set_agent_extension_tool_enabled" => {
-            let dto: tt_contracts::extension_tools::SetExtensionToolEnabledDto = arg(&args, "dto")?;
-            ok(s.agent_pages
-                .tools(owner)?
-                .set_enabled(owner, &dto.tool_id, dto.enabled)?)
-        }
+        "register_agent_extension_tool" => ok(s.agent_pages.register(
+            owner,
+            args["connectionId"].as_str(),
+            arg(&args, "definition")?,
+        )?),
+        "set_agent_extension_tool_enabled" => ok(s.agent_pages.set_enabled(
+            owner,
+            args["connectionId"].as_str(),
+            arg(&args, "revision")?,
+            arg(&args, "dto")?,
+        )?),
         "resolve_agent_extension_tool_call" => {
             let dto: tt_contracts::extension_tools::ResolveExtensionToolCallDto =
                 arg(&args, "dto")?;

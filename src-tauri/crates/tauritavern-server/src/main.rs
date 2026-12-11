@@ -28,6 +28,7 @@ mod upload;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
 use rand::Rng;
@@ -112,11 +113,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if state.auth.is_open() {
         tracing::warn!("No password configured: anyone who can reach this port has full access");
     }
+    let shutdown_signal = shutdown_signal()?;
     tracing::info!("TauriTavern server listening on http://{bound}");
 
-    axum::serve(listener, http::router(state.clone()))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let (shutdown, signal) = tokio::sync::watch::channel(false);
+    let mut stop = http::Shutdown(signal.clone());
+    let serve = async {
+        axum::serve(listener, http::router(state, http::Shutdown(signal)))
+            .with_graceful_shutdown(async move { stop.requested().await })
+            .await?;
+        // Axum detaches upgraded sockets. Wait for their close and page cleanup too.
+        shutdown.closed().await;
+        Ok::<_, std::io::Error>(())
+    };
+    tokio::pin!(serve);
+    tokio::select! {
+        result = &mut serve => result?,
+        signal = shutdown_signal => {
+            signal?;
+            tracing::info!("Shutdown requested");
+            shutdown.send_replace(true);
+            // A client that stops reading must not hold the process open indefinitely.
+            match tokio::time::timeout(Duration::from_secs(5), serve).await {
+                Ok(result) => result?,
+                Err(_) => tracing::warn!("HTTP shutdown drain timed out"),
+            }
+        }
+    }
 
     background_cancel.cancel();
     let _ = tokio::join!(chat_history_task, retention_task);
@@ -130,7 +153,22 @@ fn random_token() -> String {
     hex::encode(bytes)
 }
 
-async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
-    tracing::info!("Shutdown requested");
+#[cfg(unix)]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {},
+            _ = terminate.recv() => {},
+        }
+        Ok(())
+    })
+}
+
+#[cfg(not(unix))]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
+    Ok(tokio::signal::ctrl_c())
 }

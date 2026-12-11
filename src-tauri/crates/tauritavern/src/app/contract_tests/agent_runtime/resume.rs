@@ -92,6 +92,89 @@ async fn agent_runtime_checkpoint_publishes_terminal_state_after_host_presentati
 }
 
 #[tokio::test]
+async fn abandoned_presentation_preserves_terminal_status_and_releases_the_run() {
+    for checkpoint_writable in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = agent_runtime_fixture(temp.path());
+        let profile = resolve_contract_profile(&fixture).await;
+        let handle = start_contract_agent_run_with_options(
+            &fixture,
+            &profile,
+            "abandoned-presentation",
+            AgentStartRunOptionsDto {
+                host_presentation: true,
+                presentation: Some(AgentRunPresentation::Background),
+                stream: Some(false),
+                ..Default::default()
+            },
+            None,
+        )
+        .await;
+        let terminal = wait_for_event(&fixture, &handle.run_id, "run_completed", 0).await;
+        let mut live = fixture
+            .service
+            .subscribe_live_projection(&handle.run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let ack = || AgentFinishRunPresentationDto {
+            run_id: handle.run_id.clone(),
+            terminal_seq: terminal.seq,
+            presentation: Some(json!({"messageId": "0"})),
+        };
+        let other_page = fixture.service.with_extension_tools(Arc::new(
+            tt_application::services::agent_extension_tools::AgentExtensionTools::default(),
+        ));
+        assert!(matches!(
+            other_page.finish_run_presentation(ack()).await,
+            Err(ApplicationError::NotFound(_))
+        ));
+        if !checkpoint_writable {
+            let checkpoint_file = temp
+                .path()
+                .join("_tauritavern/agent-workspaces/chats")
+                .join(&handle.workspace_id)
+                .join("runs")
+                .join(&handle.run_id)
+                .join("checkpoints/latest.json");
+            fs::create_dir_all(checkpoint_file).await.unwrap();
+            assert!(
+                fixture
+                    .service
+                    .finish_run_presentation(ack())
+                    .await
+                    .is_err()
+            );
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(121)).await;
+        tokio::time::resume();
+
+        tokio::time::timeout(AGENT_CONTRACT_ASYNC_TIMEOUT, async {
+            while live.changed().await.is_ok() {}
+        })
+        .await
+        .expect("abandoned run released even after a failed write");
+        let run = fixture
+            .agent_repository
+            .load_run(&handle.run_id)
+            .await
+            .unwrap();
+        assert_eq!(run.status, AgentRunStatus::Completed);
+        let late_ack = fixture.service.finish_run_presentation(ack()).await;
+        if checkpoint_writable {
+            late_ack.expect("the late acknowledgement is an idempotent no-op");
+            let checkpoint = wait_for_checkpoint(&fixture, &handle.run_id).await;
+            assert_eq!(checkpoint.terminal_seq, terminal.seq);
+            assert!(checkpoint.presentation.is_none());
+            assert!(checkpoint.blocked_reason.is_some());
+        } else {
+            assert!(late_ack.is_err(), "an unsaved checkpoint is not a success");
+        }
+    }
+}
+
+#[tokio::test]
 async fn agent_runtime_resume_retries_metadata_without_republishing_or_calling_model() {
     let temp = tempfile::tempdir().expect("create temp dir");
     let root = temp.path();
@@ -1006,7 +1089,7 @@ pub(super) async fn wait_for_checkpoint(
         .expect("read saved checkpoint")
 }
 
-async fn resume_checkpoint(
+pub(super) async fn resume_checkpoint(
     fixture: &AgentRuntimeFixture,
     checkpoint: &AgentReadRunCheckpointResultDto,
 ) {

@@ -4,7 +4,7 @@
 
 用户端点是目的地由页面或页面可写的配置决定的原生出站请求，并且请求会带上宿主密钥、把响应交回页面，或者发出 WebView 自己发不了的请求，例如 `custom_url`、`reverse_proxy`、CORS 代理 `/proxy/<URL>`、自托管服务地址与 MCP 服务器。每个来源由用户在[原生对话框](../FrontendGuide.md#22-原生能力)里授权一次，公网、局域网、loopback、LAN hostname 与代理软件的 Fake IP 适用同一规则。授权不区分扩展，授权后同一 WebView 里的代码都能使用该端点。
 
-内置 provider 的地址不需要授权，包括自托管服务未配置时的默认地址。导入下载使用单独的[来源授权](#导入来源)。扩展 Git 远程只发 smart HTTP GET，内容不回到页面；保存图片的下载留在宿主。这两类都不是用户端点。
+内置 provider 的地址不需要授权，包括自托管服务未配置时的默认地址。导入下载与扩展安装使用单独的[来源授权](#导入来源)。保存图片的下载留在宿主，不是用户端点。
 
 ## 内置主机
 
@@ -32,7 +32,7 @@
 
 ## 导入来源
 
-URL 导入、资源库下载与 Skill 的 URL 导入同样按来源授权。常用文件托管与已识别站点预先批准，其余来源首次使用时询问。下载自己跟随重定向，每一跳按同一规则检查。授权保存在 `<app_root>/security/import-source-grants.json`，处理方式与端点授权相同。
+URL 导入、资源库下载、Skill 的 URL 导入与扩展安装的 Git 远程同样按来源授权。常用文件托管、Git 托管与已识别站点预先批准，其余来源首次使用时询问。下载自己跟随重定向，每一跳按同一规则检查；Git 传输只跟随留在同一主机上的重定向，安装时询问远程地址这一个来源。已安装扩展的更新、版本查询与分支操作使用安装时保存的远程，不询问。授权保存在 `<app_root>/security/import-source-grants.json`，处理方式与端点授权相同。
 
 ## 修改入口
 
@@ -46,6 +46,6 @@ URL 导入、资源库下载与 Skill 的 URL 导入同样按来源授权。常�
 
 服务器没有原生 dialog；尚未授权的端点返回 `403 { error: "endpoint_authorization_required", endpoint }`。浏览器明确确认后调用 `grant_user_endpoint({ endpoint, confirmed: true })`，再重试原请求一次；拒绝不发起网络请求。服务端仍按规范化端点和 HTTP pool 的 grant 检查执行，不以普通请求字段绕过。
 
-导入来源同理：导入下载遇到尚未授权的来源时返回 `403 { error: "import_source_authorization_required", source }`，浏览器确认后调用 `grant_import_source({ source, confirmed: true })` 并重试一次；预先批准的来源不询问。
+导入来源同理：导入下载遇到尚未授权的来源时返回 `403 { error: "import_source_authorization_required", source }`，浏览器确认后调用 `grant_import_source({ source, confirmed: true })` 并重试一次；预先批准的来源不询问。拒绝授权会取消请求，扩展安装不显示失败提示。
 
 服务器许可保存在 `<data_root>/.server-security/user-endpoint-grants.json` 与 `import-source-grants.json`。该目录被全量和单用户归档导出排除；归档导入扫描拒绝任何 `.server-security` 路径组件，不能通过导入预先授予许可。许可意味着同一已认证页面内的代码可以使用该端点，不是扩展沙箱隔离。

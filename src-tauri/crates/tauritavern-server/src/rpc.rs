@@ -686,15 +686,23 @@ async fn run(state: &Arc<AppState>, command: &str, args: Value) -> Handled {
         // under the iOS distribution policy (see `composition.rs`), so the
         // unrestricted baseline applies and the calls go straight to the service.
         "get_extensions" => ok(state.services.extension_service.get_extensions().await?),
-        "install_extension" => ok(state
-            .services
-            .extension_service
-            .install_extension(
-                &arg::<String>(&args, "url")?,
-                arg(&args, "global")?,
-                opt_arg::<String>(&args, "branch")?,
-            )
-            .await?),
+        "install_extension" => {
+            let sources = crate::import_sources::ServerImportSources::new(
+                &state.services.import_source_access_service,
+            );
+            ok(sources.finish(
+                state
+                    .services
+                    .extension_service
+                    .install_extension(
+                        &arg::<String>(&args, "url")?,
+                        arg(&args, "global")?,
+                        opt_arg::<String>(&args, "branch")?,
+                        &sources,
+                    )
+                    .await,
+            )?)
+        }
         "update_extension" => ok(state
             .services
             .extension_service
@@ -2497,6 +2505,8 @@ mod tests {
             "a/b.json",
             ".hidden",
             "x.sh",
+            "NUL.txt",
+            "trailing-dot.",
             "/etc/passwd",
             "%2e%2e.json",
         ] {
@@ -2520,6 +2530,7 @@ mod tests {
             "/user/files/../secrets.json",
             "/etc/passwd",
             "/user/files/%2e%2e/secrets.json",
+            "/user/files/sub%2fdir.json",
         ] {
             assert!(
                 matches!(

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { installServerEndpointConsent } from '../src/tauri/main/bootstrap/server-endpoint-consent.js';
 import { readFile } from 'node:fs/promises';
 
 test('endpoint authorization requires explicit trust and retries only once', async () => {
@@ -21,4 +22,19 @@ test('endpoint authorization requires explicit trust and retries only once', asy
         assert.equal(calls, allowed ? 2 : 1);
     }
     assert.deepEqual(grants, [['grant_user_endpoint', { endpoint, confirmed: true }]]);
+});
+
+test('declining an import source aborts the fetch without granting or retrying', async () => {
+    let calls = 0;
+    const target = {
+        location: new URL('http://tavern.local/'),
+        confirm: () => false,
+        async fetch() {
+            calls++;
+            return Response.json({ error: 'import_source_authorization_required', source: 'https://example.org' }, { status: 403 });
+        },
+    };
+    installServerEndpointConsent(target);
+    await assert.rejects(target.fetch('/rpc/install_extension'), { name: 'AbortError' });
+    assert.equal(calls, 1);
 });

@@ -2,6 +2,15 @@
 
 本文记录把 TauriTavern 以纯浏览器 + HTTP 服务器形式运行（`src-tauri/crates/tauritavern-server`）的改造工作。上游 TauriTavern 只有桌面/移动宿主；服务器宿主是本分支新增的，复用同一套 application service 与 adapter，不另写业务逻辑。
 
+## 2.5.1 升级
+
+- 同步上游稳定版 [`v2.5.0` → `v2.5.1`](https://github.com/Darkatse/TauriTavern/compare/v2.5.0...v2.5.1)（`342b4482` → `9e19cdfa`，与本次获取的 `main` 相同），不包含 Canary。保留服务器的后台生成、聊天增量保存与流式读取、Gemini 兼容模型列表、浏览器下载和容器发布流程。
+- 用户文件使用共享服务和文件存储，保留浏览器上传大小限制与符号链接边界。第三方扩展安装使用导入来源授权；自定义火山引擎 TTS 端点使用端点授权；关闭密钥显示时，MCP 注册只返回请求头名称，不返回其值。
+- 浏览器按页面通过 WebSocket 接收工具调用，不占用空闲的 HTTP/1 请求槽位。单个注册失败只重试该工具，不打断进行中的调用；重连恢复注册，不重放调用。无密码模式下，注销会阻止该页面重新连接，不影响其他页面。容器收到 SIGTERM 时也会关闭活动生成响应和工具连接。
+- 助手的停止按钮作用于其所显示的任务；实时预览失败可以单独重试。交接提示词组装超时会结束本次接收尝试，保留续接位置。页面错过最终呈现确认期限后，以已保存的 Run 检查点为准。
+- 数据迁移仍通过 GET 流式下载 ZIP；页面提示归档就绪并已请求下载，不再把浏览器接手请求当成导出已交付。
+- 浏览器回归验证：先 `pnpm run web:build`、`cargo build --manifest-path src-tauri/Cargo.toml -p tauritavern-server`，再运行 `node --test tests/server/browser.test.mjs`（需安装 Playwright Chromium）。测试使用独立临时数据目录，不读取现有用户数据。
+
 ## 2.5 升级
 
 - 以 upstream v2.5.0 为准：内置资源端口沿用 `tt_ports::bundled_resource`，桌面 `BundledResources` 只是它的别名；外部导入下载改用新的 `tt-adapter-external-import`。
@@ -9,7 +18,7 @@
 - 端点许可改为按来源（origin）记录；vector、SD、翻译、TTS、MCP 发现/刷新/测试与 Legacy MCP 调用与桌面一样先检查许可。导入来源许可沿用同一 403 + 确认 + 重试流程（`grant_import_source`）。
 - 新增服务器命令：Text Completion（status/props/generate/stream/encode/Ollama 与 TabbyAPI 下载）、AI Horde、CORS 代理（`/rpc-raw/send_cors_proxy_request`）、`count_text_tokens`、`list_world_info`、OpenRouter 提供方/授权码交换、请求预览、LLM 日志结构化视图、`stage_content_from_url`/`open_staged_file`。
 - LLM 交换的可读视图从桌面日志模块移入 `tt-adapter-provider-http::llm_exchange_view`，桌面日志、请求预览与服务器 `/llmlog` 共用同一投影。
-- 原生专属命令不暴露：抽屉栏、系统分享 staging、目录选择与视口截图。Agent 工具回调和实时投影使用按页面隔离的 HTTP 流，见 [Agent API](API/Agent.md#注册扩展工具)。
+- 原生专属命令不暴露：抽屉栏、系统分享 staging、目录选择与视口截图。浏览器的 Agent 工具回调和实时投影见 [Agent API](API/Agent.md#注册扩展工具)。
 - 浏览器启动时跳过仅用于原生应用崩溃恢复的安全模式提示，启动失败对话框不提供进入安全模式的入口；服务器不暴露相关 RPC。
 - 浏览器启动数据包含由共享宿主策略和后端类型定义生成的聊天补全来源与文本补全类型列表，与原生应用使用同一契约。
 - 浏览器宿主的平台标识为 `browser`：CodeMirror 编辑器按页面内方式挂载（与 WebKit 宿主相同），修复世界书等条目内容在服务器模式下显示为空白。

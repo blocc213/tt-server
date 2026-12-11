@@ -180,7 +180,7 @@ impl DataArchiveJobHandle {
             status.state = DATA_ARCHIVE_STATE_COMPLETED.to_string();
             status.stage = "completed".to_string();
             status.progress_percent = 100.0;
-            status.message = "Export completed".to_string();
+            status.message = "Archive ready".to_string();
             status.result = Some(DataArchiveJobResult {
                 source_users: Vec::new(),
                 target_user: None,

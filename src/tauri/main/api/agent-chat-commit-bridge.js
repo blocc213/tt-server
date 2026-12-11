@@ -126,6 +126,9 @@ export function attachHostCommitBridge({
 
         if (TERMINAL_EVENTS.has(event?.type)) {
             state.terminalEvent = event;
+            // No later journal events belong to this activation, even if its save needs a retry.
+            state.stop?.();
+            state.stop = null;
             resolveTerminal();
             void settleHostCommitBridge(state).catch(reportAsyncError);
         }

@@ -30,6 +30,10 @@ export async function readAgentStream(reader, deliver) {
     }
 }
 
+export function isRetryableAgentStreamError(error) {
+    return error instanceof TypeError || error?.name === 'NetworkError' || error?.status === 408 || error?.status === 429 || error?.status >= 500;
+}
+
 // Aborting on pagehide releases the server's page ownership even when the document
 // enters the back/forward cache. Only that same document may restore it on pageshow.
 /** @param {(signal: AbortSignal) => Promise<void>} connect @param {(error: unknown) => void} onError */
@@ -54,7 +58,7 @@ export function connectAgentStream(connect, onError) {
         }, error => {
             if (controller.signal.aborted) return;
             pause();
-            if (error instanceof TypeError || error?.name === 'NetworkError' || error?.status >= 500) {
+            if (isRetryableAgentStreamError(error)) {
                 console.warn('[Agent] Stream interrupted; reconnecting', error);
                 timer = setTimeout(resume, 1000);
             } else {

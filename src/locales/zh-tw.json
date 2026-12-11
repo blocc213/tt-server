@@ -2927,6 +2927,7 @@
     "Exporting data archive...": "正在匯出資料壓縮檔...",
     "Data export failed": "資料匯出失敗",
     "Data archive exported": "資料壓縮檔已匯出",
+    "Archive ready. Download requested.": "壓縮檔已就緒，已請求瀏覽器下載。",
     "Export completed": "匯出完成",
     "Performance": "效能",
     "Interface": "介面",

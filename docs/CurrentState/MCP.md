@@ -58,7 +58,7 @@ crate 责任：
 10. RMCP/reqwest 类型不得进入 domain、ports、application 或 presentation DTO。
 11. MCP 不进入全局 Legacy ToolManager、slash commands 或 extension enumeration；Legacy 只通过 request-scoped resolver 分派，local registry 保持 live lookup。
 12. `custom_include_body` / `custom_exclude_body` 是用户最终 upstream body 意图；Legacy MCP 不保护、拒绝、重注入或改写 `tools` / `tool_choice`。
-13. endpoint、custom headers 与协议版本作为同一份连接配置原子更新。所有 discovery/call 消费路径从 registration 读取该配置，list DTO 为同一 WebView 的编辑器回传 endpoint 与明文 headers。
+13. endpoint、custom headers 与协议版本作为同一份连接配置原子更新。所有 discovery/call 消费路径从 registration 读取该配置。请求头的值与 API 密钥同一规则：只在允许显示密钥时回传给页面，否则回传 `null`。更新时提交的 `null` 沿用该名称已保存的值；已保存的值只跟随保存它时的来源，endpoint 换了来源就必须重新给出。endpoint 照常回传。
 14. discovery catalog 只保存 server 原始 descriptor；registration 保存稀疏 model-facing description override。共享 resolver 先应用 registration，Agent invocation 再应用 Profile override；Legacy 只消费 registration 层。
 
 ## Persistent catalog 与 Peer 语义
@@ -127,4 +127,4 @@ snapshot 没有 TTL/LRU、后台 refresh、自动 retry、source/age DTO 或 mig
 - OAuth/credential、stdio、Resources/Prompts/Tasks/Apps；
 - background refresh、list-changed、catalog TTL/revision history、MCP 专属 sync dataset。
 
-全量 Data Archive 会随 data root 备份 registration、其中的明文 custom header values 与 persistent catalog。TT-Sync 是否包含这些文件仍由用户选择的通用 DatasetPolicy 决定；MCP 不增加专属同步协议。
+全量 Data Archive 会备份 persistent catalog，但只有允许显示密钥时才包含 registration 目录（含明文 custom header values）。关闭时不导出脱敏 registration，也不会在恢复时用空凭据覆盖已有 registration；在新设备上需要重新注册服务器。TT-Sync 是否包含这些文件仍由用户选择的通用 DatasetPolicy 决定；MCP 不增加专属同步协议。

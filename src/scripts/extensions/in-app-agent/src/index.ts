@@ -18,7 +18,7 @@ const hostApi: TauriTavernHostApi = api;
 const { agent, dev } = api;
 const context = requireContext();
 let pageReady = false;
-const toolIds = await registerAssistantTools(api, agent.tools, dev.frontendLogs, () => pageReady, context.scrollChatSurfaceTo, (point, toolContext) => {
+const toolIds = registerAssistantTools(api, agent.tools, dev.frontendLogs, () => pageReady, context.scrollChatSurfaceTo, (point, toolContext) => {
     const { activeRun, startingSessionId } = controller.getSnapshot();
     if (activeRun?.runId === toolContext.runId
         || (toolContext.target.kind === 'session' && startingSessionId === toolContext.target.sessionId)) {
@@ -33,7 +33,7 @@ const unsubscribeCursor = controller.subscribe(() => {
 });
 
 export function createAssistantController() {
-    return createInAppAgentController({ agent, selection: assistantSelection, toolIds });
+    return createInAppAgentController({ agent, selection: assistantSelection, toolIds, waitForTools: () => agent.tools.waitForRegistration(toolIds) });
 }
 
 context.eventSource.once(context.eventTypes.APP_READY, () => {

@@ -1954,6 +1954,7 @@ export async function installExtension(url, global, branch = '') {
             }),
         });
     } catch (error) {
+        if (error?.name === 'AbortError') return false;
         const message = String(error?.message || error || '');
         toastr.warning(getExtensionInstallToastMessage(message), t`Extension installation failed`, { timeOut: 5000 });
         console.error('Extension installation failed', error);

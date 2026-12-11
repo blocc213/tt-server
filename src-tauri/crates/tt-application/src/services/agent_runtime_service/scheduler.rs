@@ -26,6 +26,7 @@ pub(super) struct ActiveRunHandle {
     pub(super) stream_override: Option<bool>,
     pub(super) host_presentation: bool,
     pub(super) pending_checkpoint: tokio::sync::Mutex<Option<RunCheckpoint>>,
+    pub(super) presentation_finished: tokio::sync::Notify,
     pub(super) live_projection: watch::Sender<AgentRunLiveProjection>,
     /// Events of this activation start after this seq; a resumed Run's journal keeps its earlier terminal event.
     pub(super) after_seq: u64,
@@ -51,6 +52,7 @@ impl ActiveRunHandle {
             stream_override,
             host_presentation,
             pending_checkpoint: tokio::sync::Mutex::new(None),
+            presentation_finished: tokio::sync::Notify::new(),
             live_projection,
             after_seq: 0,
         }

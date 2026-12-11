@@ -48,6 +48,20 @@ impl InvocationFrame {
             },
         }
     }
+
+    /// After transfer the frame is still the resume cursor, but the receiver owns the attempt.
+    pub(super) fn active_target(&self) -> (&str, Option<&str>) {
+        match &self.progress.step {
+            InvocationStep::Exited(AgentLoopExit::Transferred {
+                task_id,
+                new_invocation_id,
+            }) => (new_invocation_id, Some(task_id)),
+            _ => (
+                &self.prepared.invocation.id,
+                self.prepared.delegation_task_id.as_deref(),
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

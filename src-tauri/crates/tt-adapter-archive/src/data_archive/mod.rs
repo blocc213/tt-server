@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use tt_domain::models::data_archive::DataArchiveLocalMutationSummary;
 
+pub use export::user_backup_root;
 pub(crate) use export::{run_export_data_archive, run_export_user_backup_archive};
 pub(crate) use import::run_import_data_archive;
 

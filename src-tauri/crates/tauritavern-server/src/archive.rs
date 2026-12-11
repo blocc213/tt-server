@@ -8,7 +8,7 @@
 //! inclusion follows the page route rule: only when key exposure is allowed.
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -20,6 +20,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use http::header;
 use serde::Deserialize;
+use tt_adapter_archive::user_backup_root;
 use tt_adapter_storage_core::DataDirectory;
 use tt_application::services::character_service::CharacterService;
 use tt_application::services::chat_history_coordinator::ChatHistoryCoordinator;
@@ -240,7 +241,7 @@ impl DataArchiveFileGateway for ServerDataArchiveFiles {
         protected_paths: &[PathBuf],
     ) -> Result<UserBackupArchiveTarget, DomainError> {
         let handle = handle.trim();
-        let user_root = user_root(&self.data_root, handle)?;
+        let user_root = user_backup_root(&self.data_root, handle)?;
         self.ensure_exports_root(protected_paths)?;
         let file_name = format!("{handle}-{}.zip", timestamp());
         Ok(UserBackupArchiveTarget {
@@ -279,40 +280,6 @@ impl DataArchiveFileGateway for ServerDataArchiveFiles {
             }
         })
     }
-}
-
-/// One plain path component naming a real user directory inside the data root.
-///
-/// `symlink_metadata` rejects a symlinked handle outright, and the canonical
-/// containment check catches anything else that resolves elsewhere: either
-/// would let the backup ZIP read files from outside the data root.
-fn user_root(data_root: &Path, handle: &str) -> Result<PathBuf, DomainError> {
-    let mut components = Path::new(handle).components();
-    let single =
-        matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
-    if handle.is_empty()
-        || handle.contains(['/', '\\'])
-        || !single
-        || handle.starts_with(['_', '.'])
-    {
-        return Err(DomainError::InvalidData(format!(
-            "Invalid user handle for backup: {handle}"
-        )));
-    }
-
-    let root = data_root.join(handle);
-    let not_found = || DomainError::NotFound(format!("User directory not found: {handle}"));
-    if !fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.is_dir()) {
-        return Err(not_found());
-    }
-    let canonical_data_root = fs::canonicalize(data_root).map_err(|error| {
-        DomainError::InternalError(format!("Failed to resolve data root: {error}"))
-    })?;
-    let canonical_root = fs::canonicalize(&root).map_err(|_| not_found())?;
-    if canonical_root.parent() != Some(canonical_data_root.as_path()) {
-        return Err(not_found());
-    }
-    Ok(canonical_root)
 }
 
 pub struct DataDirectoryInitializer;
@@ -407,37 +374,6 @@ fn random_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn handles_must_be_one_existing_user_directory() {
-        let root = std::env::temp_dir().join(format!("tt-backup-{}", random_id()));
-        std::fs::create_dir_all(root.join("default-user")).expect("user dir");
-        assert!(user_root(&root, "default-user").is_ok());
-        for bad in [
-            "",
-            "..",
-            "../etc",
-            "a/b",
-            "_tauritavern",
-            ".server-upload-staging",
-            "missing",
-        ] {
-            assert!(user_root(&root, bad).is_err(), "{bad} must be rejected");
-        }
-
-        #[cfg(unix)]
-        {
-            let outside = std::env::temp_dir().join(format!("tt-backup-outside-{}", random_id()));
-            std::fs::create_dir_all(&outside).expect("outside dir");
-            std::os::unix::fs::symlink(&outside, root.join("linked-user")).expect("symlink");
-            assert!(
-                user_root(&root, "linked-user").is_err(),
-                "a symlinked user directory must not escape the data root"
-            );
-            let _ = std::fs::remove_dir_all(outside);
-        }
-        let _ = std::fs::remove_dir_all(root);
-    }
 
     #[test]
     fn attachment_names_need_no_encoding() {

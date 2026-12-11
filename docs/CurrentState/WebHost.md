@@ -71,7 +71,7 @@ const host = installWebHost({
 | `read_frontend_template`、`read_frontend_extension_template` | 读取页面的模板与系统扩展模板 |
 | `open_extension_store_entry`、`read_bytes`；`begin_extension_store_commit`、`append_extension_store_commit_chunk`、`finish_extension_store_commit`、`abort_extension_store_commit` | 读取与 `setJson` 写入 `store` 文档里的 JSON 条目，读取分块与原生相同 |
 | `list_agent_profiles` | Rust 生成的默认 Writer 列表 |
-| `list_mcp_servers`、`create_mcp_server` | 列出与新建 `store` 文档里的 MCP 注册，新建的服务器与原生一样处于暂停状态 |
+| `list_mcp_servers`、`create_mcp_server` | 列出与新建 `store` 文档里的 MCP 注册；新建时暂停。未允许显示密钥时，两者返回的请求头值均为 `null`，不改变保存的值 |
 | `list_skills` | 全新安装的空列表 |
 | `register_agent_extension_tool` | 确认接收页面启动时的工具声明；运行 Agent 时拒绝 |
 | `database_handle` | `flushAll` 返回 `null`：没有打开的数据库；其他请求拒绝 |

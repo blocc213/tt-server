@@ -19,6 +19,8 @@ struct Registration {
     tool: ExtensionTool,
     channel: Arc<SendEvent>,
     owner: String,
+    enabled: bool,
+    enabled_revision: u64,
 }
 
 struct PendingCall {
@@ -43,17 +45,27 @@ impl AgentExtensionTools {
         &self,
         owner: &str,
         definition: ExtensionToolDefinition,
+        replayable: bool,
         channel: impl Fn(ExtensionToolEvent) -> Result<(), String> + Send + Sync + 'static,
     ) -> Result<ToolId, DomainError> {
         let tool = definition.into_tool()?;
         let id = tool.descriptor.id.clone();
         let mut state = self.state.lock().expect("extension tool bridge poisoned");
         match state.tools.entry(id.clone()) {
+            // A repeated registration acknowledges the declaration without replacing the
+            // live callback or resetting any enable changes made since registration.
+            Entry::Occupied(entry)
+                if replayable && entry.get().owner == owner && entry.get().tool == tool =>
+            {
+                Ok(id)
+            }
             Entry::Occupied(_) => Err(DomainError::Conflict(format!(
                 "extension.tool_already_registered: `{id}` is already registered"
             ))),
             Entry::Vacant(entry) => {
                 entry.insert(Registration {
+                    enabled: tool.enabled,
+                    enabled_revision: 0,
                     tool,
                     channel: Arc::new(channel),
                     owner: owner.to_owned(),
@@ -68,6 +80,7 @@ impl AgentExtensionTools {
         owner: &str,
         tool_id: &ToolId,
         enabled: bool,
+        revision: Option<u64>,
     ) -> Result<(), DomainError> {
         let mut state = self.state.lock().expect("extension tool bridge poisoned");
         let registration = state
@@ -79,7 +92,13 @@ impl AgentExtensionTools {
                     "extension.tool_not_registered: `{tool_id}` is not registered by this page"
                 ))
             })?;
-        registration.tool.enabled = enabled;
+        if let Some(revision) = revision {
+            if revision <= registration.enabled_revision {
+                return Ok(());
+            }
+            registration.enabled_revision = revision;
+        }
+        registration.enabled = enabled;
         Ok(())
     }
 
@@ -122,7 +141,10 @@ impl ExtensionTools for AgentExtensionTools {
         Ok(state
             .tools
             .values()
-            .map(|entry| entry.tool.clone())
+            .map(|entry| ExtensionTool {
+                enabled: entry.enabled,
+                ..entry.tool.clone()
+            })
             .collect())
     }
 
@@ -140,10 +162,7 @@ impl ExtensionTools for AgentExtensionTools {
         let (sender, receiver) = oneshot::channel();
         let channel = {
             let mut state = self.state.lock().expect("extension tool bridge poisoned");
-            let Some(registration) = state
-                .tools
-                .get(&call.tool_id)
-                .filter(|entry| entry.tool.enabled)
+            let Some(registration) = state.tools.get(&call.tool_id).filter(|entry| entry.enabled)
             else {
                 return Ok(ExtensionToolReply::Error {
                     message: "This tool is currently unavailable. No action was taken.".into(),
@@ -227,6 +246,7 @@ mod tests {
                     contexts: vec![AgentToolScope::Session],
                     enabled: true,
                 },
+                false,
                 channel,
             )
             .unwrap();

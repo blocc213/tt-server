@@ -1,4 +1,4 @@
-import { expect, test } from '@rstest/core';
+import { expect, rs, test } from '@rstest/core';
 import { createInAppAgentController } from './controller';
 import { createAssistantProfile } from './profile';
 
@@ -10,7 +10,7 @@ function message(seq: number, role: 'user' | 'assistant' = 'assistant'): TauriTa
         ...(role === 'assistant' ? { origin: { invocationId: 'inv_root', round: seq } } : {}) };
 }
 
-function harness(selectionId?: string | null) {
+function harness(selectionId?: string | null, waitForTools = () => Promise.resolve()) {
     const profile = createAssistantProfile([]);
     profile.model = { mode: 'connectionRef', connectionRef: 'model', modelId: 'test' };
     const state = {
@@ -59,7 +59,7 @@ function harness(selectionId?: string | null) {
         load: () => state.selectionId,
         save: sessionId => { state.selectionId = sessionId; },
     };
-    return { controller: createInAppAgentController({ agent, selection, toolIds: [] }), state, agent };
+    return { controller: createInAppAgentController({ agent, selection, toolIds: [], waitForTools }), state, agent };
 }
 
 const response: TauriTavernAgentRunLiveResponse = {
@@ -112,7 +112,7 @@ test('canonical origin replaces previews in either delivery order; terminal refr
     let finishSave: (() => void) | undefined;
     agent.sessions.profile.save = () => new Promise<void>(resolve => { finishSave = resolve; });
     const saving = controller.saveProfile(controller.getSnapshot().profile);
-    await controller.cancel();
+    await controller.cancel('run');
     expect(controller.getSnapshot().run?.active).toBe(true);
     finishSave?.();
     await saving;
@@ -124,6 +124,46 @@ test('canonical origin replaces previews in either delivery order; terminal refr
     await controller.refresh();
     expect(controller.getSnapshot().run).toMatchObject({ runId: 'run', status: 'cancelled', active: false, createdAt });
     expect(controller.getSnapshot().responses).toEqual([]);
+    expect(state.event).toBeNull();
+    expect(state.live).toBeNull();
+    controller.dispose();
+});
+
+test('retry replaces only the failed preview, ignoring old updates and errors from the same run', async () => {
+    const { controller, state, agent } = harness('session');
+    const journal = rs.spyOn(agent, 'subscribe');
+    const live = rs.spyOn(agent, 'subscribeLiveProjection');
+    await controller.initialize();
+    await controller.send('help');
+    const first = live.mock.calls[0]!;
+    first[1]({ type: 'snapshot', calls: [], responses: [response] });
+    const failure = new Error('live stream failed');
+    first[2]?.onError?.(failure);
+    expect(controller.getSnapshot()).toMatchObject({ error: failure, responses: [] });
+    const progress = { ...event(2, 'status_changed'), payload: { status: 'dispatching_tool' } };
+    state.events.push(progress);
+    state.event?.(progress);
+    expect(controller.getSnapshot().run?.status).toBe('dispatching_tool');
+    await controller.newSession();
+    expect(controller.getSnapshot().error).toBe(failure);
+
+    await controller.refresh();
+    await controller.selectSession('session');
+    expect(journal).toHaveBeenCalledTimes(1);
+    expect(live).toHaveBeenCalledTimes(2);
+    state.live?.({ type: 'snapshot', calls: [], responses: [{ ...response, text: 'reconnected' }] });
+    first[1]({ type: 'responseRemove', invocationId: response.invocationId });
+    first[2]?.onError?.(new Error('late failure'));
+    expect(controller.getSnapshot().responses[0]?.text).toBe('reconnected');
+    expect(controller.getSnapshot().error).toBeNull();
+    expect(controller.getSnapshot().events.at(-1)).toEqual(progress);
+    expect(state.sends).toBe(1);
+
+    const done = event(3, 'run_completed');
+    state.active = null; state.events.push(done); state.event?.(done);
+    await controller.refresh();
+    live.mock.calls[1]![1]({ type: 'snapshot', calls: [], responses: [response] });
+    expect(controller.getSnapshot()).toMatchObject({ run: { active: false, status: 'completed' }, responses: [] });
     expect(state.event).toBeNull();
     expect(state.live).toBeNull();
     controller.dispose();
@@ -196,18 +236,18 @@ function deferred<T>() {
     return { promise, resolve };
 }
 
-function addOtherConversation(agent: Dependencies['agent'], state: ReturnType<typeof harness>['state']) {
+function addOtherConversation(agent: Dependencies['agent'], state: ReturnType<typeof harness>['state'], activeRun: TauriTavernAgentSessionRunHandle | null = null) {
     const other = { id: 'other', createdAt: '', title: 'Other conversation', lastUsedAt: null };
     state.sessions.push(other);
     const read = agent.sessions.read;
     agent.sessions.read = input => input.sessionId !== other.id ? read(input) : Promise.resolve({
-        session: other, messages: [{ ...message(1, 'user'), runId: 'other-run' }], lastSeq: 1, nextBeforeSeq: null, activeRun: null,
+        session: other, messages: [{ ...message(1, 'user'), runId: 'other-run' }], lastSeq: 1, nextBeforeSeq: null, activeRun,
     });
 }
 
-test('navigation during send preserves the destination draft and stopping still targets the source run', async () => {
+test('a foreign active Session stays read-only while Stop still targets the background task started here', async () => {
     const { controller, state, agent } = harness('session');
-    addOtherConversation(agent, state);
+    addOtherConversation(agent, state, { sessionId: 'other', runId: 'other-run', status: 'calling_model', createdAt });
     await controller.initialize();
     controller.setDraft('source question');
     const received = deferred<void>();
@@ -231,7 +271,10 @@ test('navigation during send preserves the destination draft and stopping still 
     expect(controller.getSnapshot().activeRun?.sessionId).toBe('session');
     let cancelled: string | undefined;
     agent.cancel = runId => { cancelled = runId; return Promise.resolve({ sessionId: 'session', runId, status: 'cancelling', createdAt }); };
-    await controller.cancel();
+    expect(controller.getSnapshot().run).toMatchObject({ runId: 'other-run', active: true });
+    await expect(controller.cancel('other-run')).rejects.toThrow('not the active assistant task');
+    expect(cancelled).toBeUndefined();
+    await controller.cancel('run');
     expect(cancelled).toBe('run');
     state.active = null;
     const done = event(2, 'run_cancelled');
@@ -239,6 +282,10 @@ test('navigation during send preserves the destination draft and stopping still 
     state.event?.(done);
     expect(controller.getSnapshot().activeRun).toBeNull();
     expect(controller.getSnapshot().draft).toBe('next question');
+    await controller.refresh();
+    expect(controller.getSnapshot().activeRun).toBeNull();
+    await expect(controller.send()).rejects.toThrow('busy');
+    await expect(controller.compact()).rejects.toThrow('busy');
     await controller.selectSession('session');
     expect(controller.getSnapshot().draft).toBe('');
     controller.dispose();
@@ -264,6 +311,33 @@ test('an earlier conversation read cannot publish after navigation', async () =>
     expect(controller.getSnapshot().sessionId).toBe('other');
     expect(controller.getSnapshot().messages[0]?.runId).toBe('other-run');
     expect(controller.getSnapshot().loading).toBe(false);
+    controller.dispose();
+});
+
+test('saving the first model and sending each wait for current tool registration, without blocking initialization or navigation', async () => {
+    let ready = deferred<void>();
+    const { controller, agent, state } = harness(null, () => ready.promise);
+    agent.sessions.profile.load = () => Promise.resolve({ profile: null });
+    const save = rs.spyOn(agent.sessions.profile, 'save');
+    addOtherConversation(agent, state);
+    await controller.initialize();
+    const profile = controller.getSnapshot().profile;
+    const saving = controller.saveProfile({ ...profile, model: { mode: 'connectionRef', connectionRef: 'model', modelId: 'test' } });
+    expect(save).not.toHaveBeenCalled();
+    ready.resolve();
+    await saving;
+    expect(save).toHaveBeenCalledTimes(1);
+    ready = deferred<void>();
+    controller.setDraft('create a Session');
+    const sending = controller.send();
+    await controller.selectSession('other');
+    expect(state.creates).toBe(0);
+    expect(state.sends).toBe(0);
+    ready.resolve();
+    await sending;
+    expect(controller.getSnapshot().sessionId).toBe('other');
+    expect(state.creates).toBe(1);
+    expect(state.sends).toBe(1);
     controller.dispose();
 });
 

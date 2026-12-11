@@ -50,7 +50,7 @@ iOS 的 Share Sheet 交接文件本身，接收方按文件名命名，不采用
 | --- | --- |
 | `download()`（世界书、预设等）、Skill 与 Agent 导出；原生应用中的同源 `a[download]`、Android 图片长按（页面可读来源） | `deliverBlob()` |
 | Android 图片长按（远程图片） | `deliverRemoteFile()`：`download_remote_file` 后调用 `deliver_remote_file` |
-| 数据归档导出 | 任务完成后，原生应用调用 `save_export_data_archive`；浏览器直接下载 `/api/tauritavern/data-migration/export/download?id=…`，服务器领取并流式交付归档，页面不读取整个 ZIP |
+| 数据归档导出 | 任务完成后，原生应用调用 `save_export_data_archive`；浏览器直接请求 `/api/tauritavern/data-migration/export/download?id=…`，服务器领取并流式交付归档。页面只报告归档就绪、已请求下载，不读取 ZIP，也不能确认下载完成。 |
 | 数据归档导入 | `import_data_archive_from_picker` |
 | 用户备份 | 原生应用调用 `export_user_backup_archive`；HTTP 服务器的 `POST /api/users/backup` 返回 ZIP 附件 |
 | 调试包 | `devlog_export_bundle` |

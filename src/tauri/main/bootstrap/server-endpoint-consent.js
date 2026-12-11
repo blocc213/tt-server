@@ -22,7 +22,7 @@ export function installServerEndpointConsent(target = window) {
         if (failure?.error === 'import_source_authorization_required' && typeof failure.source === 'string') {
             const source = failure.source;
             const warning = `Allow importing from ${source}?\n\nA third-party extension can also request this download. Continue only if you are importing from here. Imports from this source will not ask again.${source.startsWith('http:') ? '\n\nHTTP is unencrypted: the download may be observed or modified in transit.' : ''}`;
-            if (!target.confirm(warning)) return response;
+            if (!target.confirm(warning)) throw new DOMException('Import source authorization cancelled by user', 'AbortError');
             await invoke('grant_import_source', { source, confirmed: true });
             return send(retry, init);
         }

@@ -1,5 +1,7 @@
 // @ts-check
 
+import { getServerClientId } from '../../../../tauri-bridge.js';
+
 const POLL_INTERVAL_MS = 1000;
 
 /**
@@ -44,7 +46,7 @@ export function createServerLogSubscribe(topic, fetchTail, tailLimit) {
                     deliver(await fetchTail(tailLimit));
                 } else {
                     const response = await serverFetch(`/api/tauritavern/events?topic=${topic}&afterId=${lastId}`, {
-                        signal, credentials: 'same-origin', headers: { Accept: 'text/event-stream' },
+                        signal, credentials: 'same-origin', headers: { Accept: 'text/event-stream', 'x-tauritavern-client-id': getServerClientId() },
                     });
                     if (response.status === 401 || response.status === 403) return;
                     if ([404, 405, 501].includes(response.status) || (response.ok && !response.headers.get('content-type')?.startsWith('text/event-stream'))) {

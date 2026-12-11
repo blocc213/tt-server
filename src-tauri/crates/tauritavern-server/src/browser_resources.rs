@@ -10,6 +10,24 @@ use tt_ports::repositories::chat_commit_repository::ChatSwipeSource;
 #[derive(Clone)]
 pub struct RequestOwner(pub String);
 
+impl RequestOwner {
+    pub fn new(session: &str, client: &str) -> Result<Self, ServerError> {
+        if client.is_empty()
+            || client.len() > 128
+            || !client
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        {
+            return Err(ServerError::BadRequest("Invalid browser client id".into()));
+        }
+        Ok(Self(format!("{session}:{client}")))
+    }
+
+    pub fn session(&self) -> &str {
+        self.0.split_once(':').expect("owner includes session").0
+    }
+}
+
 enum Resource {
     Reader(Arc<AsyncMutex<Box<dyn ByteReader>>>),
     Swipes(Arc<dyn ChatSwipeSource>),

@@ -188,11 +188,12 @@ export function AssistantApp({ controller, actions, drawer }: { controller: Assi
         try { await controller.compact(); }
         catch { /* The controller keeps the failure with the originating Session. */ }
     }
-    async function stop() {
-        const runId = snapshot.activeRun?.runId;
-        if (!runId) return;
+    function refresh() {
+        setError(null); void controller.refresh().catch(setError);
+    }
+    async function stop(runId: string) {
         setCancellingRunId(runId); setError(null);
-        try { await controller.cancel(); }
+        try { await controller.cancel(runId); }
         catch (failure) { setError(failure); setCancellingRunId(null); }
     }
     function openSession(id: string | null) {
@@ -219,10 +220,12 @@ export function AssistantApp({ controller, actions, drawer }: { controller: Assi
     if (menu && (view !== 'chat' || !visible)) setMenu(null);
     const preparing = snapshot.startingSessionId !== undefined;
     const preparingHere = preparing && snapshot.startingSessionId === snapshot.sessionId;
-    const cancelling = snapshot.activeRun?.runId === cancellingRunId;
-    const taskSessionId = snapshot.activeRun?.sessionId ?? snapshot.startingSessionId;
+    const task = snapshot.activeRun;
+    const displayed = snapshot.run?.active ? snapshot.run : null;
+    const taskCancelling = task?.runId === cancellingRunId;
+    const taskSessionId = task?.sessionId ?? snapshot.startingSessionId;
     const showTaskBanner = taskSessionId !== undefined && (view !== 'chat' || taskSessionId !== snapshot.sessionId);
-    const idle = snapshot.initialized && !snapshot.activeRun && !preparing && !snapshot.busy && !snapshot.loading && !operation;
+    const idle = snapshot.initialized && !task && !displayed && !preparing && !snapshot.busy && !snapshot.loading && !operation;
     const canSubmit = idle && Boolean(text.trim());
     const modelReady = snapshot.profileSaved && choice.state === 'ready';
     // Without a usable model, submitting opens the model menu instead of sending.
@@ -250,11 +253,11 @@ export function AssistantApp({ controller, actions, drawer }: { controller: Assi
                 <button type="button" className="ttia-icon-button" aria-label={tr('close')} onClick={() => drawer.close()}><Icon name="xmark" /></button>
             </div></header>
             {showTaskBanner && <div className="ttia-task-banner">
-                <div role="status"><span className="ttia-pulse" /><span>{tr(cancelling ? 'stopping' : snapshot.activeRun
+                <div role="status"><span className="ttia-pulse" /><span>{tr(taskCancelling ? 'stopping' : task
                     ? taskSessionId === snapshot.sessionId ? 'working' : 'backgroundTask'
                     : taskSessionId === snapshot.sessionId ? 'preparing' : 'backgroundPreparation')}</span></div>
                 <div className="ttia-actions"><button type="button" onClick={() => openSession(taskSessionId)}>{tr('returnToTask')}<Icon name="arrow-right" /></button>
-                    {snapshot.activeRun && <button type="button" className="ttia-icon-button" aria-label={tr('stop')} title={tr('stop')} disabled={cancelling} onClick={() => { void stop(); }}><Icon name="stop" /></button>}
+                    {task && <button type="button" className="ttia-icon-button" aria-label={tr('stop')} title={tr('stop')} disabled={taskCancelling} onClick={() => { void stop(task.runId); }}><Icon name="stop" /></button>}
                 </div>
             </div>}
             <div className="ttia-chat-view" hidden={view !== 'chat'}>
@@ -276,13 +279,11 @@ export function AssistantApp({ controller, actions, drawer }: { controller: Assi
                         </div>}
                 <div className="ttia-bottom">
                     <RunEnd snapshot={snapshot} />
-                    {snapshot.initialized && issue != null && <ErrorNotice error={issue} retry={() => {
-                        setError(null); void controller.refresh().catch(setError);
-                    }} />}
+                    {snapshot.initialized && issue != null && <ErrorNotice error={issue} retry={refresh} />}
                     {notice && <p className="ttia-notice" role="status">{notice}</p>}
-                    <form className={`ttia-composer ${snapshot.run?.active || preparingHere ? 'has-status' : ''}`} onSubmit={event => { event.preventDefault(); submit(); }}>
+                    <form className={`ttia-composer ${displayed || preparingHere ? 'has-status' : ''}`} onSubmit={event => { event.preventDefault(); submit(); }}>
                         {sweep > 0 && <span key={sweep} className="ttia-sweep" aria-hidden="true" />}
-                        <StatusStrip snapshot={snapshot} preparing={preparingHere} cancelling={cancelling && snapshot.run?.active === true} />
+                        <StatusStrip snapshot={snapshot} preparing={preparingHere} cancelling={displayed?.runId === cancellingRunId} />
                         <textarea ref={input} rows={1} aria-label={tr('composer')} placeholder={tr('placeholder')} value={text} readOnly={preparingHere}
                             onChange={event => controller.setDraft(event.target.value)} onKeyDown={event => {
                                 if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
@@ -300,11 +301,12 @@ export function AssistantApp({ controller, actions, drawer }: { controller: Assi
                                 <ContextMeter events={snapshot.events} open={menu === 'context'} canCompact={idle && modelReady}
                                     onOpenChange={open => setMenu(open ? 'context' : null)} onCompact={() => { void compact(); }} />
                             </div>
-                            {snapshot.run?.active ? <button type="button" className="ttia-send is-stop" aria-label={tr('stop')} title={tr('stop')} disabled={cancelling} onClick={() => { void stop(); }}><Icon name="stop" /></button>
+                            {displayed && displayed.runId !== task?.runId ? <button type="button" className="ttia-send" aria-label={tr('refresh')} title={tr('refresh')} disabled={snapshot.busy || snapshot.loading} onClick={refresh}><Icon name="rotate-right" /></button>
+                                : displayed ? <button type="button" className="ttia-send is-stop" aria-label={tr('stop')} title={tr('stop')} disabled={taskCancelling} onClick={() => { void stop(displayed.runId); }}><Icon name="stop" /></button>
                                 : <button type="submit" className="ttia-send" aria-label={tr('send')} title={tr('send')} disabled={!canSubmit}><Icon name={preparingHere ? 'ellipsis' : 'arrow-up'} /></button>}
                         </div>
                     </form>
-                    <div className="ttia-input-hint">{tr(preparingHere ? 'preparing' : snapshot.activeRun || preparing ? 'waitingForTask'
+                    <div className="ttia-input-hint">{tr(preparingHere ? 'preparing' : task || displayed || preparing ? 'waitingForTask'
                         : snapshot.initialized && choice.state !== 'ready' ? choice.state === 'missing' ? 'bindingMissing' : 'chooseModelHint'
                         : actions.shouldSendOnEnter() ? 'sendHint' : 'newlineHint')}</div>
                 </div>

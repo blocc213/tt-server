@@ -47,20 +47,14 @@ pub(super) fn install_runtime_resources(
         tt_adapter_media::window_backdrop::WindowBackdropRenderer::new(host_resource_store),
     ));
 
-    // User media is a separate command-facing service, but it shares the same
-    // runtime data root and should be published with the rest of resource state.
     let user_media_store = Arc::new(FilesystemUserMediaStore::from_data_root(
         &runtime_paths.data_root,
     ));
     app.manage(Arc::new(UserMediaService::new(user_media_store)));
-    app.manage(Arc::new(UserFileService::new(Arc::new(
-        FilesystemUserFileStore::new(
-            tt_domain::models::user_directory::UserDirectory::default_user(
-                &runtime_paths.data_root,
-            )
-            .files,
-        ),
-    ))));
+    let user_file_store = Arc::new(FilesystemUserFileStore::from_data_root(
+        &runtime_paths.data_root,
+    ));
+    app.manage(Arc::new(UserFileService::new(user_file_store)));
 
     host_resource_service
 }

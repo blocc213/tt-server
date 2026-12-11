@@ -1,7 +1,8 @@
 // @ts-check
 
-import { extractErrorText } from '../../../../scripts/util/command-error-utils.js';
+import { extractErrorText, isCommandCancelled } from '../../../../scripts/util/command-error-utils.js';
 import { createInvokeBroker } from '../../brokers/invoke-broker.js';
+import { isAbortError } from '../../kernel/abort-error.js';
 import { findUpstreamFailureDetails } from '../../kernel/upstream-failure.js';
 
 /**
@@ -54,6 +55,7 @@ export function createInvokeService({ invoke, policies }) {
             return await invoke(command, invokeArgs, options);
         } catch (error) {
             const raised = new Error(extractErrorText(error) || `Command failed: ${command}`, { cause: error });
+            if (isCommandCancelled(error) || isAbortError(error)) raised.name = 'AbortError';
             const details = findUpstreamFailureDetails(error);
             // The server transport rejects with the HTTP status, code and payload on the error.
             const transport = /** @type {{ status?: unknown, code?: unknown, payload?: unknown }} */ (error);

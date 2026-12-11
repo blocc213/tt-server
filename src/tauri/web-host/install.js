@@ -61,7 +61,7 @@ export function installWebHost({ identity, backend, store }) {
         ...createGenerationCommands(st, settings),
         ...createExtensionCommands(st, fetchResource, loadDefaults),
         ...createExtensionStore(part('extensionStore'), resources),
-        ...createMcpCommands(part('mcpServers')),
+        ...createMcpCommands(part('mcpServers'), settings),
         wait_for_backend_ready: () => undefined,
         backend_error_bridge_ready: () => [],
         get_safe_mode_prompt: () => null,

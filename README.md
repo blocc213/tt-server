@@ -253,6 +253,8 @@ TAURITAVERN_BIND_ADDRESS=0.0.0.0
 TAURITAVERN_PORT=8000
 ```
 
+应用内助手的工具回调使用同源 WebSocket：反向代理须支持 `/rpc/stream_agent_extension_tool_events` 的 HTTP/1.1 升级。Nginx 应转发 `Upgrade` 和 `Connection: upgrade`，保留公开的 `Host`（含非默认端口）及浏览器的 `Origin`，并设置 `X-Forwarded-Proto` 为对外协议。实时回复仍通过 HTTP 流返回，不应缓冲。
+
 #### 从现有安装迁移数据
 
 容器数据目录必须指向 **data root**，即里面直接包含 `default-user/`、`_tauritavern/` 和 `extensions/` 的目录。不要只复制 `chats/`，否则角色卡、设置、密钥、插件和 Agent 状态会缺失。

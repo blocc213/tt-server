@@ -93,8 +93,8 @@ export function History({ snapshot, controller, actions, onOpen, onNew }: {
                 {group.label && <h3>{tr(group.label)}</h3>}
                 <ul className="ttia-session-list">
                     {group.sessions.map(session => {
-                        const running = snapshot.activeRun?.sessionId === session.id || snapshot.startingSessionId === session.id;
                         const current = snapshot.sessionId === session.id;
+                        const running = snapshot.activeRun?.sessionId === session.id || snapshot.startingSessionId === session.id || (current && snapshot.run?.active);
                         const timestamp = session.lastUsedAt ?? session.createdAt;
                         const at = new Date(timestamp);
                         return <li key={session.id} className="ttia-session-row" data-current={current}>

@@ -97,6 +97,20 @@ for (const identity of [HOSTS.windows, HOSTS.android]) {
     }, 30_000);
 }
 
+test('Web Host only exposes stored MCP headers when key exposure is enabled', async () => {
+    const { window, fixture, close } = await createFrontend();
+    onTestFinished(close);
+    const invoke = window.__TAURI__.core.invoke;
+    const dto = { displayName: 'Session tools', endpoint: 'https://tools.invalid/mcp', headers: { Authorization: 'secret', 'X-Trace': 'trace' } };
+    const hidden = { Authorization: null, 'X-Trace': null };
+    expect((await invoke('create_mcp_server', { dto })).headers).toEqual(hidden);
+    expect((await invoke('list_mcp_servers')).servers[0].headers).toEqual(hidden);
+
+    fixture.store.save({ ...fixture.store.load(), settings: { allow_keys_exposure: true } });
+    expect((await invoke('list_mcp_servers')).servers[0].headers).toEqual(dto.headers);
+    expect((await invoke('create_mcp_server', { dto })).headers).toEqual(dto.headers);
+});
+
 test('Web Host stream reads replay an unacknowledged cursor and cancellation releases a blocked read', async () => {
     const { window, fixture, close } = await createFrontend();
     onTestFinished(close);

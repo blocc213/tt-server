@@ -9,7 +9,6 @@ export function downloadInBrowser(url, fileName) {
     document.body.append(anchor);
     anchor.click();
     anchor.remove();
-    return { delivered: true };
 }
 
 /** @returns {Promise<{ delivered: boolean }>} */
@@ -18,7 +17,8 @@ export async function deliverBlob(blob, fileName) {
     if (isServerEnv()) {
         const url = URL.createObjectURL(payload);
         try {
-            return downloadInBrowser(url, fileName);
+            downloadInBrowser(url, fileName);
+            return { delivered: true }; // The prepared Blob was handed to the browser.
         } finally {
             setTimeout(() => URL.revokeObjectURL(url), 60000);
         }

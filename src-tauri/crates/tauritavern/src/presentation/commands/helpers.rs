@@ -43,7 +43,7 @@ pub fn log_command(command: impl AsRef<str>) {
 fn should_log_as_warning(error: &CommandError) -> bool {
     matches!(
         error,
-        CommandError::TooManyRequests(_) | CommandError::Cancelled(_) | CommandError::Conflict(_)
+        CommandError::TooManyRequests(_) | CommandError::Conflict(_)
     )
 }
 
@@ -56,6 +56,9 @@ where
     move |error| {
         let error_text = error.to_string();
         let command_error: CommandError = error.into();
+        if matches!(command_error, CommandError::Cancelled(_)) {
+            return command_error;
+        }
         let message = format!("{}: {}", context, error_text);
 
         if should_log_as_warning(&command_error) {

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tt_ports::workspace_fs::WorkspaceFs;
 
 use serde::{Deserialize, Serialize};
@@ -74,6 +75,8 @@ pub use model_stream_projection::{
     ModelAttemptGeneration, ToolCallProjection,
 };
 use scheduler::ActiveRunHandle;
+
+const HOST_CALLBACK_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(super) type AgentCancelReceiver = watch::Receiver<bool>;
 

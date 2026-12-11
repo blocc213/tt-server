@@ -16,7 +16,7 @@ pub(crate) fn register_agent_extension_tool(
     webview: Webview,
     tools: State<'_, Arc<AgentExtensionTools>>,
 ) -> Result<(), CommandError> {
-    tools.register(webview.label(), definition, move |event| {
+    tools.register(webview.label(), definition, false, move |event| {
         channel.send(event).map_err(|error| error.to_string())
     })?;
     Ok(())
@@ -28,7 +28,7 @@ pub(crate) fn set_agent_extension_tool_enabled(
     webview: Webview,
     tools: State<'_, Arc<AgentExtensionTools>>,
 ) -> Result<(), CommandError> {
-    tools.set_enabled(webview.label(), &dto.tool_id, dto.enabled)?;
+    tools.set_enabled(webview.label(), &dto.tool_id, dto.enabled, None)?;
     Ok(())
 }
 

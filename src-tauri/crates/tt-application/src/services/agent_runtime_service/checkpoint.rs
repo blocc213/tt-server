@@ -61,6 +61,16 @@ impl RunCheckpoint {
         }
     }
 
+    pub(super) fn mark_presentation_unconfirmed(&mut self) {
+        // A valid acknowledgement may already be captured if its first disk write failed.
+        if self.presentation.is_none() {
+            self.state.blocked_reason.get_or_insert_with(|| {
+                "The host did not acknowledge the final chat presentation before the deadline."
+                    .into()
+            });
+        }
+    }
+
     pub(super) fn handle(&self) -> Result<AgentRunHandleDto, ApplicationError> {
         run_handle(&self.run, None)
     }
@@ -100,10 +110,7 @@ impl RunCheckpoint {
 }
 
 impl AgentRuntimeService {
-    pub(super) async fn persist_checkpoint(
-        &self,
-        checkpoint: &RunCheckpoint,
-    ) -> Result<(), ApplicationError> {
+    async fn persist_checkpoint(&self, checkpoint: &RunCheckpoint) -> Result<(), ApplicationError> {
         let bytes = serde_json::to_vec(checkpoint)
             .map_err(|error| invalid(format!("checkpoint serialization failed: {error}")))?;
         self.run_repository
@@ -111,6 +118,18 @@ impl AgentRuntimeService {
             .await?;
         // Publish matching Run metadata only after its checkpoint is saved.
         self.run_repository.save_run(&checkpoint.run).await?;
+        Ok(())
+    }
+
+    /// On the final attempt, a checkpoint write error must not leave an active-looking Run.
+    pub(super) async fn publish_final_checkpoint(
+        &self,
+        checkpoint: &RunCheckpoint,
+    ) -> Result<(), ApplicationError> {
+        if let Err(error) = self.persist_checkpoint(checkpoint).await {
+            self.run_repository.save_run(&checkpoint.run).await?;
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -183,7 +202,25 @@ impl AgentRuntimeService {
             .load_run(&dto.run_id)
             .await?
             .chat_target()?;
-        let handle = self.active_run_handle(&dto.run_id).await?;
+        let handle = self.active_runs.read().await.get(&dto.run_id).cloned();
+        let Some(handle) = handle else {
+            // The deadline (or a prior acknowledgement) may already have published it.
+            let saved = self.load_checkpoint(&dto.run_id).await?;
+            if dto.terminal_seq <= saved.terminal_seq {
+                return Ok(());
+            }
+            return Err(invalid(
+                "presentation acknowledgement is newer than the checkpoint",
+            ));
+        };
+        if dto.terminal_seq <= handle.after_seq {
+            return Ok(()); // A resumed execution superseded this acknowledgement.
+        }
+        if !Arc::ptr_eq(&self.extension_tools, &handle.extension_tools) {
+            return Err(ApplicationError::NotFound(
+                "No active run owned by this page".into(),
+            ));
+        }
         let mut pending = handle.pending_checkpoint.lock().await;
         let checkpoint = pending
             .as_mut()
@@ -197,6 +234,7 @@ impl AgentRuntimeService {
         self.persist_checkpoint(checkpoint).await?;
         pending.take();
         self.active_runs.write().await.remove(&dto.run_id);
+        handle.presentation_finished.notify_one();
         Ok(())
     }
 
@@ -388,11 +426,15 @@ impl AgentRuntimeService {
         &self,
         frame: &mut InvocationFrame,
     ) -> Result<(), ApplicationError> {
-        let invocation = &mut frame.prepared.invocation;
+        let (invocation_id, task_id) = frame.active_target();
+        let mut invocation = self
+            .invocation_repository
+            .load_invocation(&frame.prepared.invocation.run_id, invocation_id)
+            .await?;
         invocation.status = AgentInvocationStatus::Running;
         invocation.updated_at = Utc::now();
         self.invocation_repository
-            .save_invocation(invocation)
+            .save_invocation(&invocation)
             .await?;
         self.event(
             &invocation.run_id,
@@ -406,7 +448,7 @@ impl AgentRuntimeService {
             }),
         )
         .await?;
-        if let Some(task_id) = &frame.prepared.delegation_task_id {
+        if let Some(task_id) = task_id {
             let mut task = self
                 .invocation_repository
                 .load_task(&invocation.run_id, task_id)
@@ -415,6 +457,9 @@ impl AgentRuntimeService {
             task.error = None;
             task.updated_at = Utc::now();
             self.invocation_repository.save_task(&task).await?;
+        }
+        if invocation.id == frame.prepared.invocation.id {
+            frame.prepared.invocation = invocation;
         }
         Ok(())
     }
@@ -495,7 +540,7 @@ fn foreground_id(state: &RunExecutionState) -> Option<&str> {
     state
         .foreground
         .as_ref()
-        .map(|frame| frame.prepared.invocation.id.as_str())
+        .map(|frame| frame.active_target().0)
 }
 
 fn run_handle(

@@ -87,6 +87,7 @@ Custom 连接不按模型名启用、校验或降级参数。显式值按格式�
 - 普通消息的 `native.gemini.content.parts` 原样进入 `contents`。无法核对的旧记录只保留正文与可见推理；流式请求完整结束后才提交原生内容。
 - Google AI Studio、Custom 与 Vertex AI 共用流式累加与响应归一化。响应须包含可见文本、工具调用或内联媒体；没有候选时报告 `promptFeedback.blockReason`。
 - 模型列表读取全部分页并保留 metadata，中途失败时不返回部分列表。服务器返回已经请求过的分页令牌时停止分页，丢弃重复的一页。
+- NewAPI 等兼容端未提供支持的方法（字段缺失、`null` 或空数组）时仍展示模型；非空方法列表须包含 `generateContent`。模型 ID 优先取 `name`，其次取 `id`，去掉 `models/` 前缀；单条缺少有效 ID 不影响同页其他模型。出现在列表中不保证该模型能生成内容。
 
 ## 5. 设置与回滚
 

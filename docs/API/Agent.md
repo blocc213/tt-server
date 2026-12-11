@@ -94,7 +94,7 @@ Chat 补充指令在下一次前台模型请求前加入上下文，已经发出
 
 `subscribe` 的选项是 `afterSeq`、`limit`、`intervalMs`、`onError`，默认从起点读取。实时预览只接受 `onError`；历史过程从持久事件读取。退订后不再交付回调，包括在途请求的结果与错误。
 
-服务器宿主与原生宿主使用相同的实时更新协议。浏览器取消订阅即关闭 HTTP 流；暂时断线后由新快照接续，不依赖补发增量。
+服务器宿主与原生宿主使用相同的实时更新协议。浏览器仅在订阅实时投影时打开 HTTP 流，取消订阅即关闭；暂时断线后由新快照接续，不依赖补发增量。
 
 实时通道使用以下共同协议（不写入持久 journal）：
 
@@ -164,6 +164,7 @@ const { events, timelineProjection } = await agent.readEvents({
 | `promptAssembly.applyCurrentModelConnectionSnapshot(input)` | 把连接快照应用到组装设置 |
 | `tools.list({ context? }?)` | 返回 `{ tools, diagnostics }`，包含内置、可用 MCP 及已注册扩展工具；context 可为 `chat` 或 `session` |
 | `tools.register(definition, execute)` | 注册普通 JS 工具函数，返回 `Promise<void>` |
+| `tools.waitForRegistration(toolIds)` | 等待本页指定工具在当前连接注册；未在本页声明的 ID 会报错 |
 | `tools.setEnabled(toolId, enabled)` | 启用或关闭已注册的扩展工具，不删除函数或改写 Profile |
 
 Profile 的用法见 [配置指南](../Agent/ProfilesAndPreset.md)。`tools.list()` 返回稳定工具 ID、描述和参数 schema；模型调用名称属于 Invocation 快照。
@@ -176,7 +177,9 @@ Profile 的用法见 [配置指南](../Agent/ProfilesAndPreset.md)。`tools.list
 
 在扩展启动入口注册普通 JS 函数，可直接使用模块引用和闭包。稳定 ID 为 `extension/<extensionId>:<name>`，重复注册报错；注册持续到主页面 reload，与面板开关无关。
 
-服务器宿主按页面注册：多个标签页可注册相同的 ID，各自的 Run 只调用发起页的函数。关闭抽屉不影响连接；同一页面断线后会重新注册工具并恢复其启用状态，未确认的调用不重发，也不改派给其他标签页。刷新产生新页面，不接管旧 Run 的工具调用。服务器宿主支持界面快照、交互、执行页面代码与读取前端日志；普通网页不能静默截取真实视口，助手不注册 `app.capture`。
+服务器宿主按页面注册：多个标签页可注册相同的 ID，各自的 Run 只调用发起页的函数。每个有注册的文档通过同源 WebSocket 接收调用和取消，不占用普通 HTTP/1 请求的连接名额。关闭抽屉不影响连接。刷新产生新页面，不接管旧 Run 的回调；注销或会话失效后不再重连。无密码模式按页面注销，不影响其他页面。
+
+首次连接或注册暂时失败时，`register()` 保持待定，直到服务端确认；无效定义、重复 ID 等不可恢复错误仍然 reject。单个注册或开关请求的暂时失败不会中断其他工具调用。断线时通知执行中的函数取消；同一文档重连只恢复工具定义和启用状态，不重发未确认的调用，也不改派给其他标签页。需要当前连接工具的操作应在使用前调用 `waitForRegistration`，而不是复用首次注册的 Promise。服务器宿主支持界面快照、交互、执行页面代码与读取前端日志；普通网页不能静默截取真实视口，助手不注册 `app.capture`。
 
 ```js
 await agent.tools.register({
@@ -226,6 +229,8 @@ const plan = await agent.retention.planPrune({ detailLimit: 20 });
 ## 宿主生命周期
 
 聊天提交由 runtime 与宿主协作完成；模型用 `workspace.commit` 请求提交。宿主调用 `settleChatPresentation({ runId })` 等待消息呈现与 checkpoint 保存；失败后可重试，已完成的消息写入不会重复执行。
+
+服务器宿主只接受发起页的提示词组装结果和最终呈现确认。该页关闭、刷新或无法回应时，两种等待均以 2 分钟为限。交接时组装超时会结束接收方的本次尝试；续接沿用同一交接任务，不重新发起交接。呈现超时保留执行终态和 checkpoint，但因聊天呈现未确认，不能续接或修订。页面恢复后可读取已保存的 checkpoint；迟到的确认不会覆盖它。后端记录结果并释放活动 Run，其他页面不能代为确认。
 
 聊天分叉时，`copyChatPersistentStates({ sourceChatRef, sourceStableChatId, targetChatRef, targetStableChatId })` 复制持久版本。删除消息或 swipe 后，`pruneChatPersistentStates({ chatRef?, stableChatId?, candidateStateIds })` 清理明确列出的、已不再被当前聊天引用的版本；该清理入口目前支持角色聊天。
 

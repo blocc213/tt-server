@@ -82,9 +82,6 @@ async function startImportJob() {
 }
 
 async function saveExportArchive(jobId) {
-    if (isServerEnv()) {
-        return downloadInBrowser(`/api/tauritavern/data-migration/export/download?id=${encodeURIComponent(jobId)}`, `TauriTavern-${jobId}.zip`);
-    }
     const response = await fetch('/api/extensions/data-migration/export/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -303,6 +300,11 @@ async function runMigrationJob(kind, startJob) {
                 setStatusText(t`Import completed`);
 
                 reloadSoon();
+            } else if (isServerEnv()) {
+                downloadInBrowser(`/api/tauritavern/data-migration/export/download?id=${encodeURIComponent(jobId)}`, `TauriTavern-${jobId}.zip`);
+                const message = t`Archive ready. Download requested.`;
+                toastr.info(message);
+                setStatusText(message);
             } else {
                 const saveResult = await saveExportArchive(jobId);
                 if (saveResult.delivered) {

@@ -135,6 +135,27 @@ test('stop remains pending until a terminal update and preserves the next draft'
     drawer.dispose();
 });
 
+test('a foreign active conversation can refresh, but only the background banner can stop this tab’s task', () => {
+    document.body.innerHTML = '<div id="advanced-formatting-button" class="drawer"><div class="drawer-toggle"><div class="drawer-icon"></div></div><div id="AdvancedFormatting" class="drawer-content openDrawer"></div></div>';
+    const drawer = installAssistantDrawer(drawers);
+    const h = harness();
+    const cancel = rs.spyOn(h.controller, 'cancel');
+    const refresh = rs.spyOn(h.controller, 'refresh');
+    h.publish({ run: { runId: 'foreign', active: true, status: 'calling_model' }, activeRun: { sessionId: 'background', runId: 'local', active: true, status: 'calling_model' } });
+    render(<AssistantApp controller={h.controller} actions={h.actions} drawer={drawer} />, { container: drawer.mount });
+    const composer = within(screen.getByRole('textbox', { name: 'Message the app assistant' }).closest('form')!);
+    expect(composer.queryByRole('button', { name: 'Stop this run' })).toBeNull();
+    fireEvent.click(composer.getByRole('button', { name: 'Refresh status' }));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(cancel).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop this run' }));
+    expect(cancel).toHaveBeenCalledWith('local');
+    expect(composer.getByRole('status').textContent).toBe('Waiting for a reply…');
+    act(() => h.publish({ activeRun: null }));
+    expect(screen.queryByRole('button', { name: 'Stop this run' })).toBeNull();
+    drawer.dispose();
+});
+
 test('the status strip times an active run from its creation', () => {
     document.body.innerHTML = '<div id="advanced-formatting-button" class="drawer"><div class="drawer-toggle"><div class="drawer-icon"></div></div><div id="AdvancedFormatting" class="drawer-content openDrawer"></div></div>';
     const drawer = installAssistantDrawer(drawers);

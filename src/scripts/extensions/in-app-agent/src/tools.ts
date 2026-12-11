@@ -27,17 +27,17 @@ export function createInteractionOptions(scrollChatSurfaceTo: (options: ScrollTo
     };
 }
 
-export async function registerAssistantTools(
+export function registerAssistantTools(
     api: TauriTavernHostApi,
     tools: TauriTavernAgentToolsApi,
     logs: TauriTavernFrontendLogsApi,
     isPageReady: () => boolean,
     scrollChatSurfaceTo: (options: ScrollToOptions) => void,
     onInteract?: (point: InteractionPoint, context: ToolContext) => void,
-): Promise<string[]> {
+): string[] {
     const ids: string[] = [];
-    const register: TauriTavernAgentToolsApi['register'] = async (definition, execute) => {
-        await tools.register(definition, execute);
+    const register = (...[definition, execute]: Parameters<TauriTavernAgentToolsApi['register']>) => {
+        void tools.register(definition, execute).catch(error => console.error(`[InAppAssistant] Failed to register ${definition.name}`, error));
         ids.push(`extension/${definition.extensionId}:${definition.name}`);
     };
     const observation = createObservation({
@@ -54,7 +54,7 @@ export async function registerAssistantTools(
         observation.enterRun(context.runId);
     }
 
-    await register({
+    register({
         extensionId: EXTENSION_ID,
         ...snapshotTool,
         contexts: ['session'],
@@ -67,7 +67,7 @@ Assistant conversation and tool logs are omitted from observation.`,
         return observation.snapshot(args);
     });
 
-    await register({
+    register({
         extensionId: EXTENSION_ID,
         ...interactTool,
         contexts: ['session'],
@@ -81,7 +81,7 @@ Assistant conversation and tool logs are omitted from observation.`,
     });
 
     const capture = api.layout?.capture;
-    if (capture) await register({
+    if (capture) register({
         extensionId: EXTENSION_ID,
         ...captureTool,
         contexts: ['session'],
@@ -105,7 +105,7 @@ Gray boxes cover what you cannot observe: this assistant's conversation and sens
         }
     });
 
-    await register({
+    register({
         extensionId: EXTENSION_ID,
         ...evaluateTool,
         contexts: ['session'],
@@ -122,7 +122,7 @@ This executes in the app page. workspace_shell JavaScript is a separate environm
         return await new AsyncFunction('api', 'context', args.code)(api, context);
     });
 
-    await register({
+    register({
         extensionId: EXTENSION_ID,
         ...readLogsTool,
         contexts: ['session'],

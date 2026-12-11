@@ -1291,10 +1291,11 @@ test('Agent stop retains the last raw frame and retries a failed chat save', asy
     let durable;
     let saved;
     let failSave = true;
+    let polling = true;
     const bridge = attachHostCommitBridge({
         runId: 'run-frame', chatRef, stableChatId: 'stable-story',
         safeInvoke: async () => {}, readWorkspaceFile: async () => {},
-        subscribe(_runId, handler) { durable = handler; return () => {}; },
+        subscribe(_runId, handler) { durable = handler; return () => { polling = false; }; },
         subscribeLiveProjection(_runId, handler) { live = handler; return () => {}; },
         loadScript: async () => script,
         persistChat: async () => { if (failSave) throw new Error('disk full'); },
@@ -1307,6 +1308,7 @@ test('Agent stop retains the last raw frame and retries a failed chat save', asy
     durable({ seq: 12, type: 'run_cancelled' });
     await failed;
     await reported;
+    assert.equal(polling, false, 'an ended activation must not poll while its save is retried');
     assert.equal(saved, undefined, 'failed chat save must not publish an incomplete checkpoint');
     failSave = false;
     await settleHostCommitBridge(bridge);
@@ -1442,8 +1444,12 @@ test('Checkpoint publication can be retried through the Agent API after failure'
         reasoning: { commitInvocationIds: [], turns: [], cursor: 0 },
     };
     const attempted = [];
+    const saved = {
+        run: { runId: 'run-save-retry', status: 'completed' }, terminalSeq: 11, nextStep: 'finished',
+        presentation: null, blockedReason: 'Host presentation was not confirmed before the deadline.',
+    };
     const { agent } = await installHarness({ script, safeInvoke: async (command, args) => {
-        if (command === 'read_agent_run_checkpoint') return {
+        if (command === 'read_agent_run_checkpoint') return attempted.length ? saved : {
             run: { runId: 'run-save-retry', status: 'cancelled' },
             terminalSeq: 10, presentation, nextStep: 'model',
         };
@@ -1464,7 +1470,7 @@ test('Checkpoint publication can be retried through the Agent API after failure'
     const handle = await agent.resume({ runId: 'run-save-retry' });
     await assert.rejects(agent.settleChatPresentation(handle), /temporary checkpoint storage failure/);
     await reported;
-    await agent.settleChatPresentation({ runId: handle.runId });
+    assert.deepEqual(await agent.readCheckpoint(handle.runId), saved);
     assert.equal(attempted.length, 2);
     assert.deepEqual(attempted[1], attempted[0]);
     assert.deepEqual(script.chat, originalChat);

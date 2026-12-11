@@ -430,6 +430,7 @@ pub async fn build(
         Arc::new(tt_adapter_mcp::RmcpMcpGateway::new(
             http_client_pool.clone(),
         )),
+        settings.allow_keys_exposure,
     ));
     let searxng_search_service = Arc::new(
         tt_application::services::searxng_search_service::SearxngSearchService::new(Arc::new(
@@ -573,7 +574,7 @@ pub async fn build(
     ));
 
     let user_file_service = Arc::new(UserFileService::new(Arc::new(
-        FilesystemUserFileStore::new(default_user_dir.join("user/files")),
+        FilesystemUserFileStore::from_data_root(&data_root),
     )));
     let archive_files = Arc::new(ServerDataArchiveFiles::new(&data_root));
     let data_archive_service = Arc::new(DataArchiveService::new(

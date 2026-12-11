@@ -56,7 +56,7 @@ impl ExtensionToolDefinition {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ExtensionTool {
     pub descriptor: ToolDescriptor,
     pub contexts: Vec<AgentToolScope>,

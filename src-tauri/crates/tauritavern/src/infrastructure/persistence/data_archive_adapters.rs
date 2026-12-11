@@ -1,13 +1,14 @@
 use async_trait::async_trait;
 use chrono::Utc;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tauri::AppHandle;
 use tauri::Manager;
 use uuid::Uuid;
 
 use crate::infrastructure::paths::RuntimePaths;
+use tt_adapter_archive::user_backup_root;
 use tt_adapter_storage_core::file_system::DataDirectory;
 use tt_adapter_storage_core::validate_user_settings_blocking;
 use tt_domain::errors::DomainError;
@@ -135,8 +136,9 @@ impl DataArchiveFileGateway for TauriDataArchiveFileGateway {
         })?;
         cleanup_stale_exports(&export_root, protected_paths);
 
-        let (handle, user_root) = resolve_user_backup_root(&runtime_paths.data_root, handle)?;
-        let file_name = default_user_backup_file_name(&handle);
+        let handle = handle.trim();
+        let user_root = user_backup_root(&runtime_paths.data_root, handle)?;
+        let file_name = default_user_backup_file_name(handle);
         let output_path = export_root.join(format!(
             ".user-backup-{}-{}",
             Uuid::new_v4().simple(),
@@ -184,44 +186,6 @@ impl DataRootInitializer for DataDirectoryDataRootInitializer {
             .initialize()
             .await
     }
-}
-
-fn resolve_user_backup_root(
-    data_root: &Path,
-    handle: &str,
-) -> Result<(String, PathBuf), DomainError> {
-    let handle = handle.trim();
-    if handle.is_empty() {
-        return Err(DomainError::InvalidData(
-            "User handle is required for backup".to_string(),
-        ));
-    }
-
-    if handle.contains('/') || handle.contains('\\') {
-        return Err(DomainError::InvalidData(format!(
-            "Invalid user handle for backup: {}",
-            handle
-        )));
-    }
-
-    let mut components = Path::new(handle).components();
-    let component = components.next();
-    if !matches!(component, Some(Component::Normal(_))) || components.next().is_some() {
-        return Err(DomainError::InvalidData(format!(
-            "Invalid user handle for backup: {}",
-            handle
-        )));
-    }
-
-    let user_root = data_root.join(handle);
-    if !user_root.is_dir() {
-        return Err(DomainError::NotFound(format!(
-            "User directory not found: {}",
-            handle
-        )));
-    }
-
-    Ok((handle.to_string(), user_root))
 }
 
 fn default_export_file_name() -> String {

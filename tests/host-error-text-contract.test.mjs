@@ -36,6 +36,7 @@ test('a host error has one text, status and cancellation, raw or through safeInv
         [{ UpstreamFailure: upstream }, 'The request timed out before the target service responded. (https://api.example)', 500],
     ]) {
         const error = await rejectionThroughSafeInvoke(raw);
+        assert.equal(error.name === 'AbortError', Object.hasOwn(raw, 'Cancelled'));
         for (const value of [raw, error]) {
             assert.equal(extractErrorText(value), text);
             assert.equal(commandErrorStatus(value), status);

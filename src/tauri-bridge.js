@@ -62,8 +62,11 @@ export const chatTargetKey = target => JSON.stringify(target.kind === 'group' ? 
 // Native JSONL readers expose physical file bytes; emulated hosts may reserialize records.
 export function hasNativeFileReader() { return typeof globalThis.window?.__TAURI_INTERNALS__ !== 'undefined'; }
 
+export function getServerClientId() {
+    return clientId ??= Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 async function invokeHttp(command, args, options = {}) {
-    clientId ??= Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     if (command === 'plugin:resources|close') command = 'close_resource';
     if (command === 'begin_chat_commit') {
         const version = Object.hasOwn(args, 'baseVersion') ? args.baseVersion : loadedChatVersions.get(chatTargetKey(args.target)) ?? null;
@@ -71,7 +74,7 @@ async function invokeHttp(command, args, options = {}) {
     }
     const raw = args instanceof ArrayBuffer || ArrayBuffer.isView(args);
     const headers = new Headers(options.headers);
-    headers.set('x-tauritavern-client-id', clientId);
+    headers.set('x-tauritavern-client-id', getServerClientId());
     headers.set('Content-Type', raw ? 'application/octet-stream' : 'application/json');
     const response = await fetch(`${raw ? '/rpc-raw/' : '/rpc/'}${encodeURIComponent(command)}`, {
         method: 'POST', credentials: 'same-origin', headers,
@@ -87,7 +90,7 @@ async function invokeHttp(command, args, options = {}) {
         if (response.status === 409 && command.includes('chat_commit')) error.code = 'integrity';
         throw error;
     }
-    if (command === 'stream_agent_extension_tool_events' || command === 'stream_agent_run_live_projection') {
+    if (command === 'stream_agent_run_live_projection') {
         if (!response.headers.get('content-type')?.startsWith('application/x-ndjson') || !response.body) {
             await response.body?.cancel();
             throw new Error(`Expected an NDJSON stream for ${command}`);

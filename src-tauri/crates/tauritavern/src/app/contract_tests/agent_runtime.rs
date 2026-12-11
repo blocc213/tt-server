@@ -90,11 +90,22 @@ async fn resolve_contract_prompt_assembly(
         &tt_application::dto::agent_dto::AgentPromptAssemblyBrokerRequestDto,
     ) -> (Value, Value),
 ) -> tt_application::dto::agent_dto::AgentPromptAssemblyBrokerRequestDto {
+    let event = wait_for_event(fixture, run_id, "prompt_assembly_requested", 0).await;
+    answer_contract_prompt_assembly(fixture, run_id, &event, build_snapshot).await
+}
+
+async fn answer_contract_prompt_assembly(
+    fixture: &AgentRuntimeFixture,
+    run_id: &str,
+    event: &tt_domain::models::agent::AgentRunEvent,
+    build_snapshot: fn(
+        &tt_application::dto::agent_dto::AgentPromptAssemblyBrokerRequestDto,
+    ) -> (Value, Value),
+) -> tt_application::dto::agent_dto::AgentPromptAssemblyBrokerRequestDto {
     use tt_application::dto::agent_dto::{
         AgentReadPromptAssemblyRequestDto, AgentResolvePromptAssemblyDto,
     };
 
-    let event = wait_for_event(fixture, run_id, "prompt_assembly_requested", 0).await;
     let assembly_id = event.payload["assemblyId"].as_str().unwrap().to_string();
     let request = fixture
         .service

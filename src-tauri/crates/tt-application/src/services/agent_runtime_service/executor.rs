@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::artifacts::build_agent_manifest;
-use super::continuation::{InvocationFrame, InvocationStep, RunExecutionState};
+use super::continuation::{InvocationFrame, RunExecutionState};
 use super::error_payload::{run_failure_payload, run_partial_success_payload};
 use super::invocation::model_session_id;
 use super::loop_runner::AgentLoopExit;
@@ -45,12 +45,7 @@ impl AgentRuntimeService {
         let result = async {
             let handle = self.active_run_handle(&run_id).await?;
             for frame in state.foreground.iter_mut().chain(&mut state.children) {
-                if !matches!(
-                    frame.progress.step,
-                    InvocationStep::Exited(AgentLoopExit::Transferred { .. })
-                ) {
-                    self.reopen_invocation(frame).await?;
-                }
+                self.reopen_invocation(frame).await?;
             }
             for child in state.children.drain(..) {
                 handle.scheduler.submit_resumed(child)?;
@@ -74,34 +69,48 @@ impl AgentRuntimeService {
         {
             tracing::error!(target: tt_contracts::observability::USER_VISIBLE_ERROR,
                 "Agent run {run_id} could not save its final execution state: {error}");
-            let handle = self.active_runs.read().await.get(run_id).cloned();
-            let has_pending = if let Some(handle) = handle {
-                handle.pending_checkpoint.lock().await.is_some()
-            } else {
-                false
-            };
-            if !has_pending {
-                self.active_runs.write().await.remove(run_id);
-            }
         }
     }
 
     pub(super) async fn finalize_agent_loop_run_result(
         &self,
         run_id: &str,
-        mut state: RunExecutionState,
+        state: RunExecutionState,
         error: Option<&ApplicationError>,
         presentation: Option<Value>,
     ) -> Result<(), ApplicationError> {
         let handle = self.active_run_handle(run_id).await?;
+        let result = self
+            .finalize_execution(run_id, &handle, state, error, presentation)
+            .await;
+        // A successful host acknowledgement can release this activation and allow a resume
+        // before the finalizer wakes. Never release its successor.
+        let mut active = self.active_runs.write().await;
+        if active
+            .get(run_id)
+            .is_some_and(|run| Arc::ptr_eq(run, &handle))
+        {
+            active.remove(run_id);
+        }
+        result
+    }
+
+    async fn finalize_execution(
+        &self,
+        run_id: &str,
+        handle: &super::scheduler::ActiveRunHandle,
+        mut state: RunExecutionState,
+        error: Option<&ApplicationError>,
+        presentation: Option<Value>,
+    ) -> Result<(), ApplicationError> {
         match handle.scheduler.stop_and_join().await {
             Ok(children) => state.children.extend(children),
             Err(error) => state.blocked_reason = Some(error.to_string()),
         }
         handle.live_projection.send_replace(Default::default());
         state.guidance = handle.guidance_mailbox.close_and_drain().await;
-        self.close_model_sessions_after_run(run_id).await?;
         self.clear_pending_host_requests_for_run(run_id).await;
+        self.close_model_sessions_after_run(run_id).await?;
         let (status, invocation_status, level, event_type, payload) = match error {
             None => (
                 AgentRunStatus::Completed,
@@ -133,8 +142,9 @@ impl AgentRuntimeService {
             ),
         };
         if let Some(frame) = &state.foreground {
+            let (invocation_id, task_id) = frame.active_target();
             if let Some(error) = error
-                && let Some(task_id) = frame.prepared.delegation_task_id.as_deref()
+                && let Some(task_id) = task_id
             {
                 let task_status = if invocation_status == AgentInvocationStatus::Cancelled {
                     tt_domain::models::agent::AgentTaskStatus::Cancelled
@@ -150,7 +160,7 @@ impl AgentRuntimeService {
                 )
                 .await?;
             }
-            self.finish_invocation(run_id, &frame.prepared.invocation.id, invocation_status)
+            self.finish_invocation(run_id, invocation_id, invocation_status)
                 .await?;
         }
         let _publication = self.run_lifecycle_lock.lock().await;
@@ -167,7 +177,6 @@ impl AgentRuntimeService {
             )
             .await?;
             self.event(run_id, level, event_type, payload).await?;
-            self.active_runs.write().await.remove(run_id);
             return Ok(());
         }
         self.event(
@@ -177,24 +186,37 @@ impl AgentRuntimeService {
             json!({ "status": status }),
         )
         .await?;
-        // The host may observe the terminal event immediately. Hold this slot until the
-        // checkpoint is ready so its presentation acknowledgement cannot race capture.
-        let mut pending = handle.pending_checkpoint.lock().await;
+        let deadline = tokio::time::Instant::now() + super::HOST_CALLBACK_TIMEOUT;
         let terminal = self.event(run_id, level, event_type, payload).await?;
-        *pending = Some(super::checkpoint::RunCheckpoint::new(
+        let checkpoint = super::checkpoint::RunCheckpoint::new(
             run,
             terminal.seq,
             state,
             handle.stream_override,
             presentation,
-        ));
+        );
         if !handle.host_presentation {
-            self.persist_checkpoint(pending.as_ref().expect("checkpoint was captured"))
-                .await?;
-            pending.take();
-            self.active_runs.write().await.remove(run_id);
+            return self.publish_final_checkpoint(&checkpoint).await;
         }
-        Ok(())
+        *handle.pending_checkpoint.lock().await = Some(checkpoint);
+        drop(_publication);
+
+        // Let the host publish (and retry a failed write) without holding admission open.
+        // notify_one retains its permit if the acknowledgement arrives before this wait.
+        if tokio::time::timeout_at(deadline, handle.presentation_finished.notified())
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+        let _publication = self.run_lifecycle_lock.lock().await;
+        let Some(mut checkpoint) = handle.pending_checkpoint.lock().await.take() else {
+            return Ok(()); // An acknowledgement won the publication lock at the deadline.
+        };
+        checkpoint.mark_presentation_unconfirmed();
+        let result = self.publish_final_checkpoint(&checkpoint).await;
+        self.active_runs.write().await.remove(run_id);
+        result
     }
 
     #[cfg(feature = "test-support")]

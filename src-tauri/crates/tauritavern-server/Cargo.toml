@@ -1,6 +1,6 @@
 [package]
 name = "tauritavern-server"
-version = "2.5.0"
+version = "2.5.1"
 description = "TauriTavern served over HTTP for browser clients on a shared server"
 authors = ["TauriTavern Team"]
 edition = "2024"
@@ -11,7 +11,7 @@ name = "tauritavern-server"
 path = "src/main.rs"
 
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "tower-log"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "tower-log", "ws"] }
 tower-http = { version = "0.6", default-features = false, features = ["fs", "set-header", "decompression-gzip"] }
 tokio = { version = "1", default-features = false, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", default-features = false, features = ["io"] }
@@ -54,3 +54,8 @@ tt-adapter-vector = { path = "../tt-adapter-vector" }
 tt-adapter-triviumdb = { path = "../tt-adapter-triviumdb" }
 tt-adapter-workspace-shell = { path = "../tt-adapter-workspace-shell" }
 parking_lot = "0.12"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { version = "1", default-features = false, features = ["test-util"] }
+tokio-tungstenite = "0.29"

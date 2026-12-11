@@ -405,6 +405,103 @@ async fn agent_runtime_handoff_preserves_prior_commit_and_switches_invocation() 
 }
 
 #[tokio::test]
+async fn abandoned_prompt_assembly_fails_the_run_and_releases_the_request() {
+    use tt_application::dto::agent_dto::AgentReadPromptAssemblyRequestDto;
+
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = agent_runtime_fixture_with_responses(
+        temp.path(),
+        vec![
+            model_tool_response(vec![model_tool_call(
+                "handoff",
+                "agent_handoff",
+                json!({"agentId": "final-editor", "handoff": {"objective": "Take over."}}),
+            )]),
+            model_tool_response(vec![model_tool_call(
+                "finish",
+                "workspace_finish",
+                json!({}),
+            )]),
+        ],
+    );
+    let profile = configure_handoff_profiles(&fixture).await;
+    let handle = start_contract_agent_run(
+        &fixture,
+        &profile,
+        AgentRunPresentation::Background,
+        "abandoned-assembly",
+        Some(false),
+    )
+    .await;
+    let request = wait_for_event(&fixture, &handle.run_id, "prompt_assembly_requested", 0).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(121)).await;
+    tokio::time::resume();
+
+    let checkpoint = super::resume::wait_for_checkpoint(&fixture, &handle.run_id).await;
+    assert_eq!(checkpoint.run.status, AgentRunStatus::Failed);
+    assert_eq!(checkpoint.next_step, "handoff");
+    let failure = wait_for_event(&fixture, &handle.run_id, "run_failed", request.seq).await;
+    assert_eq!(failure.payload["code"], "agent.prompt_assembly_failed");
+    assert!(
+        fixture
+            .service
+            .read_prompt_assembly_request(AgentReadPromptAssemblyRequestDto {
+                run_id: handle.run_id.clone(),
+                assembly_id: request.payload["assemblyId"].as_str().unwrap().into(),
+            })
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let run_id = &handle.run_id;
+    let repo = &fixture.agent_repository;
+    let tasks = repo.list_tasks(run_id).await.unwrap();
+    assert_eq!(tasks.len(), 1);
+    let task = &tasks[0];
+    assert_eq!(task.status, AgentTaskStatus::Failed);
+    assert_eq!(
+        repo.load_invocation(run_id, &task.child_invocation_id)
+            .await
+            .unwrap()
+            .status,
+        AgentInvocationStatus::Failed
+    );
+    assert_eq!(
+        repo.load_invocation(run_id, ROOT_AGENT_INVOCATION_ID)
+            .await
+            .unwrap()
+            .status,
+        AgentInvocationStatus::Transferred
+    );
+
+    super::resume::resume_checkpoint(&fixture, &checkpoint).await;
+    let retry = wait_for_event(
+        &fixture,
+        run_id,
+        "prompt_assembly_requested",
+        checkpoint.terminal_seq,
+    )
+    .await;
+    assert_eq!(retry.payload["invocationId"], task.child_invocation_id);
+    answer_contract_prompt_assembly(&fixture, run_id, &retry, delegated_prompt_snapshot).await;
+    let completed = super::resume::wait_for_checkpoint(&fixture, run_id).await;
+    assert_eq!(completed.run.status, AgentRunStatus::Completed);
+    let tasks = repo.list_tasks(run_id).await.unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].id, task.id);
+    assert_eq!(tasks[0].status, AgentTaskStatus::Completed);
+    assert!(tasks[0].error.is_none());
+    assert_eq!(
+        repo.load_invocation(run_id, &task.child_invocation_id)
+            .await
+            .unwrap()
+            .status,
+        AgentInvocationStatus::Completed
+    );
+}
+
+#[tokio::test]
 async fn agent_runtime_handoff_target_failure_keeps_root_transferred() {
     let temp = tempfile::tempdir().expect("create temp dir");
     let root = temp.path();

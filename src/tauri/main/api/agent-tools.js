@@ -22,6 +22,8 @@ export function createAgentToolsApi({ safeInvoke, channelFactory = createChannel
         for (const controller of pending.values()) controller.abort();
         pending.clear();
     }) : null;
+    /** @type {Map<string, Promise<void>>} */
+    const nativeRegistrations = new Map();
 
     /** @param {ToolCall} event @param {Execute | undefined} execute */
     async function executeCall({ requestId, call }, execute) {
@@ -73,6 +75,14 @@ export function createAgentToolsApi({ safeInvoke, channelFactory = createChannel
                 ? safeInvoke('list_agent_tools')
                 : safeInvoke('list_agent_tools', { dto: options });
         },
+        async waitForRegistration(toolIds) {
+            if (server) return server.waitForRegistration(toolIds);
+            await Promise.all(toolIds.map(id => {
+                const registration = nativeRegistrations.get(id);
+                if (!registration) throw new Error(`extension.tool_not_registered: \`${id}\` is not registered by this page`);
+                return registration;
+            }));
+        },
         setEnabled(toolId, enabled) {
             if (server) return server.setEnabled(toolId, enabled);
             return safeInvoke('set_agent_extension_tool_enabled', { dto: { toolId, enabled } });
@@ -80,8 +90,13 @@ export function createAgentToolsApi({ safeInvoke, channelFactory = createChannel
         async register(definition, execute) {
             if (typeof execute !== 'function') throw new TypeError('An extension tool execute function is required');
             if (server) return server.register(definition, execute);
+            const id = `extension/${definition.extensionId}:${definition.name}`;
+            if (nativeRegistrations.has(id)) throw new Error(`extension.tool_already_registered: \`${id}\` is already registered`);
             const channel = channelFactory(event => dispatch(event, execute));
-            await safeInvoke('register_agent_extension_tool', { definition, channel });
+            const registration = safeInvoke('register_agent_extension_tool', { definition, channel });
+            nativeRegistrations.set(id, registration);
+            try { await registration; }
+            catch (error) { nativeRegistrations.delete(id); throw error; }
         },
     };
 }

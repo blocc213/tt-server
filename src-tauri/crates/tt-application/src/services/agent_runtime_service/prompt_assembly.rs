@@ -235,6 +235,7 @@ impl AgentRuntimeService {
             },
         );
 
+        let deadline = tokio::time::Instant::now() + super::HOST_CALLBACK_TIMEOUT;
         if let Err(error) = self
             .event(
                 run_id,
@@ -256,6 +257,10 @@ impl AgentRuntimeService {
                 result.map_err(|_| ApplicationError::InternalError(format!(
                     "agent.prompt_assembly_channel_closed: host assembly `{assembly_id}` closed before resolution"
                 )))?
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                self.active_prompt_assemblies.write().await.remove(&assembly_id);
+                Err(format!("Timed out waiting for the host to assemble prompt `{assembly_id}`"))
             }
             changed = cancel.changed() => {
                 let _ = changed;

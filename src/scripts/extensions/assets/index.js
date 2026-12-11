@@ -347,9 +347,7 @@ async function installAsset(url, assetType, filename) {
     try {
         if (category === 'extension') {
             console.debug(DEBUG_PREFIX, 'Installing extension ', url);
-            const result = await installExtension(url, false);
-            console.debug(DEBUG_PREFIX, 'Extension installed.');
-            return result === true;
+            return await installExtension(url, false);
         }
 
         if (category === 'character') {

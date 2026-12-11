@@ -1,6 +1,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Seek, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use zip::write::SimpleFileOptions as FileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -20,6 +20,36 @@ use super::shared::{
     read_directory_sorted,
 };
 
+/// A backup may start only at a real user directory, never at host state or a symlink.
+pub fn user_backup_root(data_root: &Path, handle: &str) -> Result<PathBuf, DomainError> {
+    let mut components = Path::new(handle).components();
+    let single =
+        matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
+    if handle.is_empty()
+        || handle.contains(['/', '\\'])
+        || !single
+        || handle.starts_with(['_', '.'])
+    {
+        return Err(DomainError::InvalidData(format!(
+            "Invalid user handle for backup: {handle}"
+        )));
+    }
+
+    let root = data_root.join(handle);
+    let not_found = || DomainError::NotFound(format!("User directory not found: {handle}"));
+    if !fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(not_found());
+    }
+    let canonical_data_root = fs::canonicalize(data_root).map_err(|error| {
+        DomainError::InternalError(format!("Failed to resolve data root: {error}"))
+    })?;
+    let canonical_root = fs::canonicalize(&root).map_err(|_| not_found())?;
+    if canonical_root.parent() != Some(canonical_data_root.as_path()) {
+        return Err(not_found());
+    }
+    Ok(canonical_root)
+}
+
 pub(crate) fn run_export_data_archive(
     data_root: &Path,
     output_path: &Path,
@@ -33,10 +63,9 @@ pub(crate) fn run_export_data_archive(
         output_path,
         "data",
         &|relative_path| {
-            let mut components = relative_path.components();
-            components.next();
-            !is_transient_entry(relative_path)
-                && should_include_user_backup_entry(components.as_path(), include_secrets)
+            let components = path_components(relative_path);
+            should_include_entry(&components, include_secrets)
+                && should_include_entry(&components[1..], include_secrets)
         },
         report_progress,
         is_cancelled,
@@ -56,7 +85,7 @@ pub(crate) fn run_export_user_backup_archive(
         user_root,
         output_path,
         "",
-        &|relative_path| should_include_user_backup_entry(relative_path, include_secrets),
+        &|relative_path| should_include_entry(&path_components(relative_path), include_secrets),
         report_progress,
         is_cancelled,
         read_personas,
@@ -134,7 +163,7 @@ fn run_export_archive(
         .map_err(|error| internal_error("Failed to flush export archive", error))?;
 
     ensure_not_cancelled(is_cancelled)?;
-    report_progress("finalizing", 100.0, "Export completed");
+    report_progress("finalizing", 100.0, "Archive ready");
 
     Ok(DataArchiveExportResult {
         archive_path: output_path.to_path_buf(),
@@ -330,8 +359,8 @@ fn archive_entry_path(archive_root_prefix: &str, archive_relative_path: &str) ->
     format!("{}/{}", archive_root_prefix, archive_relative_path)
 }
 
-fn should_include_user_backup_entry(relative_path: &Path, include_secrets: bool) -> bool {
-    if is_transient_entry(relative_path) {
+fn should_include_entry(components: &[String], include_secrets: bool) -> bool {
+    if is_transient_entry(components) {
         return false;
     }
 
@@ -339,8 +368,13 @@ fn should_include_user_backup_entry(relative_path: &Path, include_secrets: bool)
         return true;
     }
 
-    let components = path_components(relative_path);
-    match components.as_slice() {
+    match components {
+        // Prune the credential store itself, including any incomplete registration writes.
+        [state, mcp, registrations] => {
+            !(state.eq_ignore_ascii_case("_tauritavern")
+                && mcp.eq_ignore_ascii_case("mcp")
+                && registrations.eq_ignore_ascii_case("registrations"))
+        }
         [file_name] => file_name != "secrets.json",
         [directory, file_name] if directory == "backups" => {
             !(file_name.starts_with("secrets_migration_") && file_name.ends_with(".json"))
@@ -349,10 +383,9 @@ fn should_include_user_backup_entry(relative_path: &Path, include_secrets: bool)
     }
 }
 
-fn is_chat_backup_staging_entry(relative_path: &Path) -> bool {
+fn is_chat_backup_staging_entry(components: &[String]) -> bool {
     const PREFIX: &str = ".tmp-chat-backup-";
 
-    let components = path_components(relative_path);
     components.windows(2).any(|pair| {
         let [directory, file_name] = pair else {
             return false;
@@ -366,24 +399,21 @@ fn is_chat_backup_staging_entry(relative_path: &Path) -> bool {
     })
 }
 
-fn is_document_staging_entry(relative_path: &Path) -> bool {
-    let components = path_components(relative_path);
+fn is_document_staging_entry(components: &[String]) -> bool {
     matches!(
-        components.as_slice(),
+        components,
         [default_user, staging, ..]
             if default_user == "default-user" && staging == ".staging"
-    ) || matches!(components.as_slice(), [staging, ..] if staging == ".staging")
+    ) || matches!(components, [staging, ..] if staging == ".staging")
 }
 
-fn is_transient_entry(relative_path: &Path) -> bool {
-    is_chat_backup_staging_entry(relative_path)
-        || is_document_staging_entry(relative_path)
-        || path_components(relative_path)
-            .iter()
-            .any(|part| part == ".chat-commit-staging")
-        || matches!(path_components(relative_path).as_slice(), [state, staging, ..]
+fn is_transient_entry(components: &[String]) -> bool {
+    is_chat_backup_staging_entry(components)
+        || is_document_staging_entry(components)
+        || components.iter().any(|part| part == ".chat-commit-staging")
+        || matches!(components, [state, staging, ..]
             if state == "_tauritavern" && (staging == "archive-imports" || staging == "archive-exports"))
-        || matches!(path_components(relative_path).as_slice(), [staging, ..]
+        || matches!(components, [staging, ..]
             if staging == ".server-upload-staging" || staging == ".server-security")
 }
 
@@ -394,11 +424,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn handles_must_be_one_existing_user_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("default-user")).unwrap();
+        fs::create_dir_all(root.join("_tauritavern/mcp/registrations")).unwrap();
+        fs::create_dir(root.join(".server-upload-staging")).unwrap();
+        assert!(user_backup_root(root, "default-user").is_ok());
+        for bad in [
+            "",
+            "..",
+            "../etc",
+            "a/b",
+            "_tauritavern",
+            ".server-upload-staging",
+            "missing",
+        ] {
+            assert!(
+                user_backup_root(root, bad).is_err(),
+                "{bad} must be rejected"
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.join("linked-user")).unwrap();
+            assert!(user_backup_root(root, "linked-user").is_err());
+        }
+    }
+
+    #[test]
     fn archives_exclude_staging_files_and_apply_the_user_backup_secrets_policy() {
         let temp = tempfile::tempdir().expect("create temp dir");
         let data_root = temp.path().join("source");
         let user_root = data_root.join("default-user");
         fs::create_dir_all(user_root.join("backups")).unwrap();
+        let registration =
+            "_tauritavern/mcp/registrations/550e8400-e29b-41d4-a716-446655440000.json";
+        fs::create_dir_all(user_root.join(registration).parent().unwrap()).unwrap();
+        fs::write(
+            user_root.join(registration),
+            br#"{"headers":{"Authorization":"secret"}}"#,
+        )
+        .unwrap();
         let staging = format!("backups/.tmp-chat-backup-{}", uuid::Uuid::nil().simple());
         let kept = "backups/.tmp-chat-backup-not-a-uuid";
         for path in [
@@ -440,7 +509,11 @@ mod tests {
                 .file_names()
                 .map(|name| name.unwrap().into_owned())
                 .collect::<Vec<_>>();
-            for secret in ["secrets.json", "backups/secrets_migration_123.json"] {
+            for secret in [
+                "secrets.json",
+                "backups/secrets_migration_123.json",
+                registration,
+            ] {
                 assert_eq!(
                     names.contains(&format!("{prefix}{secret}")),
                     include_secrets != Some(false)
@@ -547,14 +620,17 @@ mod server_export_tests {
 
     #[test]
     fn full_exports_apply_secret_policy_to_every_user_and_exclude_host_staging() {
-        let root =
-            std::env::temp_dir().join(format!("archive-server-policy-{}", uuid::Uuid::new_v4()));
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
         let source = root.join("data");
         for relative in [
             "default-user/secrets.json",
             "second-user/secrets.json",
             "second-user/backups/secrets_migration_1.json",
             "second-user/settings.json",
+            "_tauritavern/mcp/registrations/550e8400-e29b-41d4-a716-446655440000.json",
+            "_tauritavern/mcp/registrations/.tauritavern-unfinished.tmp",
+            "_tauritavern/mcp/catalogs/550e8400-e29b-41d4-a716-446655440000.json",
             "default-user/.staging/chats/partial",
             "second-user/.chat-commit-staging/partial",
             "_tauritavern/archive-imports/partial.zip",
@@ -591,14 +667,18 @@ mod server_export_tests {
                 "data/default-user/secrets.json",
                 "data/second-user/secrets.json",
                 "data/second-user/backups/secrets_migration_1.json",
+                "data/_tauritavern/mcp/registrations/550e8400-e29b-41d4-a716-446655440000.json",
+                "data/_tauritavern/mcp/registrations/.tauritavern-unfinished.tmp",
             ] {
                 assert_eq!(names.iter().any(|name| name == secret), include_secrets);
             }
+            let catalog =
+                "data/_tauritavern/mcp/catalogs/550e8400-e29b-41d4-a716-446655440000.json";
+            assert!(names.iter().any(|name| name == catalog));
             assert!(!names.iter().any(|name| name.contains("partial")
                 || name.contains(".staging/")
                 || name.contains(".server-upload-staging")
                 || name.contains(".server-security")));
         }
-        fs::remove_dir_all(root).unwrap();
     }
 }

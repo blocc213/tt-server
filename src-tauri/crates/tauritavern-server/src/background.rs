@@ -3,7 +3,7 @@
 //! Mobile browsers suspend hidden pages and drop their sockets. With the
 //! user's opt-in (`background: true` on the generate request) the server keeps
 //! the upstream call running, buffers every SSE payload, and lets the page
-//! re-attach later from the last event it saw. Only an explicit Stop cancels.
+//! re-attach later from the last event it saw. Disconnecting does not cancel it.
 
 use std::collections::HashMap;
 use std::convert::Infallible;

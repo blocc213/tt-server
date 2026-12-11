@@ -1,6 +1,6 @@
 [package]
 name = "tauritavern"
-version = "2.5.0"
+version = "2.5.1"
 description = "SillyTavern backend rebuilt with Tauri and Rust"
 authors = ["TauriTavern Team"]
 edition = "2024"
@@ -85,6 +85,7 @@ ttsync-contract = { workspace = true }
 ttsync-core = { workspace = true }
 
 [dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["test-util"] }
 tt-application = { path = "../tt-application", features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 tempfile = { workspace = true }

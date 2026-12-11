@@ -19,10 +19,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
+use tt_application::dto::chat_completion_dto::ChatCompletionGenerateRequestDto;
+use tt_application::errors::ApplicationError;
 use tt_application::services::chat_completion_service::ChatCompletionService;
 use tt_application::services::generation_runtime::GenerationRuntime;
 
 use crate::error::ServerError;
+use crate::http::Shutdown;
 use crate::state::SharedState;
 
 #[derive(Debug, Deserialize)]
@@ -103,6 +106,7 @@ pub async fn status(
 pub async fn generate(
     State(state): State<SharedState>,
     axum::Extension(owner): axum::Extension<crate::browser_resources::RequestOwner>,
+    axum::Extension(shutdown): axum::Extension<Shutdown>,
     Json(mut request): Json<GenerateRequest>,
 ) -> Result<Response, ServerError> {
     if let Some(id) = request.stream_id.as_mut() {
@@ -110,7 +114,10 @@ pub async fn generate(
         *id = scoped_stream_id(&owner.0, id);
     }
     let payload = &request.payload;
-    log_failed_request(generate_inner(state, &request).await, Some(payload))
+    log_failed_request(
+        generate_inner(state, &request, shutdown).await,
+        Some(payload),
+    )
 }
 
 fn log_failed_request<T, E>(outcome: Result<T, E>, payload: Option<&Value>) -> Result<T, E> {
@@ -127,6 +134,7 @@ fn log_failed_request<T, E>(outcome: Result<T, E>, payload: Option<&Value>) -> R
 async fn generate_inner(
     state: SharedState,
     request: &GenerateRequest,
+    mut shutdown: Shutdown,
 ) -> Result<Response, ServerError> {
     let payload = &request.payload;
     let dto = serde::Deserialize::deserialize(payload)?;
@@ -149,13 +157,13 @@ async fn generate_inner(
         let (job, created) = crate::background::get_or_insert(&id, stream);
         tracing::info!(stream_id = %id, stream, created, "Background job accepted");
         if created {
-            let dto = serde::Deserialize::deserialize(payload)?;
             spawn_background(
                 state.services.chat_completion_service.clone(),
                 state.services.generation_runtime.clone(),
                 id,
                 job.clone(),
                 dto,
+                shutdown,
                 tracing::enabled!(target: "tauritavern_server::llm", tracing::Level::INFO)
                     .then(|| payload.clone()),
             );
@@ -174,16 +182,14 @@ async fn generate_inner(
             .unwrap_or_else(|| format!("request-{}", uuid_like()));
         validate_stream_id(&request_id)?;
 
-        let registered = state
-            .services
-            .generation_runtime
-            .register_request(&request_id)?;
-        let dto = serde::Deserialize::deserialize(payload)?;
-        let completion = state
-            .services
-            .chat_completion_service
-            .generate_request(registered, dto)
-            .await;
+        let completion = generate_request(
+            &state.services.chat_completion_service,
+            &state.services.generation_runtime,
+            &request_id,
+            dto,
+            &mut shutdown,
+        )
+        .await;
 
         return Ok(Json(completion?).into_response());
     }
@@ -196,7 +202,6 @@ async fn generate_inner(
 
     let service = state.services.chat_completion_service.clone();
     let runtime = state.services.generation_runtime.clone();
-    let dto = serde::Deserialize::deserialize(payload)?;
     let log_payload = tracing::enabled!(target: "tauritavern_server::llm", tracing::Level::INFO)
         .then(|| payload.clone());
     service.start_stream(stream_id.clone(), dto).await?;
@@ -207,9 +212,12 @@ async fn generate_inner(
     let generation_runtime = runtime.clone();
     let generation_stream_id = stream_id.clone();
     tokio::spawn(async move {
-        let outcome = forward_stream(&generation_runtime, &generation_stream_id, |chunk| {
-            event_tx.send(Ok(Event::default().data(chunk))).is_ok()
-        })
+        let outcome = forward_stream(
+            &generation_runtime,
+            &generation_stream_id,
+            &mut shutdown,
+            |chunk| event_tx.send(Ok(Event::default().data(chunk))).is_ok(),
+        )
         .await;
         if let Err(error) = log_failed_request(outcome, log_payload.as_ref()) {
             let _ =
@@ -305,17 +313,42 @@ async fn background_response(job: &crate::background::Job, from: usize) -> Respo
     ([(http::header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
+// Terminate the producer, not just its HTTP reader: every attached or resumed
+// response gets the same terminal error, even when the provider is silent.
+async fn until_shutdown<T>(
+    shutdown: &mut Shutdown,
+    work: impl Future<Output = Result<T, ApplicationError>>,
+) -> Result<T, ApplicationError> {
+    tokio::select! {
+        biased;
+        _ = shutdown.requested() => Err(ApplicationError::Cancelled("Server shutting down".into())),
+        result = work => result,
+    }
+}
+
+async fn generate_request(
+    service: &ChatCompletionService,
+    runtime: &GenerationRuntime,
+    id: &str,
+    dto: ChatCompletionGenerateRequestDto,
+    shutdown: &mut Shutdown,
+) -> Result<Value, ApplicationError> {
+    let registered = runtime.register_request(id)?;
+    until_shutdown(shutdown, service.generate_request(registered, dto)).await
+}
+
 async fn forward_stream(
     runtime: &GenerationRuntime,
     id: &str,
+    shutdown: &mut Shutdown,
     mut send: impl FnMut(String) -> bool,
-) -> Result<(), tt_application::errors::ApplicationError> {
+) -> Result<(), ApplicationError> {
     use tt_application::dto::generation_stream_dto::{
         GenerationStreamEventDto as EventDto, GenerationStreamStatusDto as Status,
     };
     let mut after = 0;
     'stream: loop {
-        let read = runtime.read_stream(id, after).await?;
+        let read = until_shutdown(shutdown, runtime.read_stream(id, after)).await?;
         // Status is session-wide; the terminal event can be several batches ahead.
         if read.events.is_empty() && read.status != Status::Running {
             break;
@@ -344,14 +377,14 @@ async fn forward_stream(
     Ok(())
 }
 
-/// Runs one provider call detached from any HTTP connection. Cancellation
-/// comes only from the existing cancel endpoints (the Stop button).
+/// Runs one provider call detached from its readers, until Stop or server shutdown.
 fn spawn_background(
     service: Arc<ChatCompletionService>,
     runtime: Arc<GenerationRuntime>,
     id: String,
     job: Arc<crate::background::Job>,
-    dto: tt_application::dto::chat_completion_dto::ChatCompletionGenerateRequestDto,
+    dto: ChatCompletionGenerateRequestDto,
+    mut shutdown: Shutdown,
     log_payload: Option<Value>,
 ) {
     tokio::spawn(async move {
@@ -359,7 +392,7 @@ fn spawn_background(
         let outcome_str = if job.stream {
             let outcome = async {
                 service.start_stream(id.clone(), dto).await?;
-                forward_stream(&runtime, &id, |chunk| {
+                forward_stream(&runtime, &id, &mut shutdown, |chunk| {
                     job.push(chunk);
                     true
                 })
@@ -378,10 +411,7 @@ fn spawn_background(
             runtime.close_stream(&id).await;
             status
         } else {
-            let outcome = match runtime.register_request(&id) {
-                Ok(registered) => service.generate_request(registered, dto).await,
-                Err(error) => Err(error),
-            };
+            let outcome = generate_request(&service, &runtime, &id, dto, &mut shutdown).await;
             let (body, status) = match log_failed_request(outcome, log_payload.as_ref()) {
                 Ok(value) => (value, "ok"),
                 Err(error) => (
@@ -402,7 +432,10 @@ fn spawn_background(
             outcome = outcome_str,
             "Background job finished"
         );
-        tokio::time::sleep(crate::background::RETENTION).await;
+        tokio::select! {
+            _ = tokio::time::sleep(crate::background::RETENTION) => {},
+            _ = shutdown.requested() => {},
+        }
         crate::background::remove(&id);
     });
 }
@@ -496,7 +529,8 @@ mod tests {
         terminal.await.unwrap();
 
         let mut frames = Vec::new();
-        forward_stream(&runtime, "backlog", |frame| {
+        let (_shutdown, signal) = tokio::sync::watch::channel(false);
+        forward_stream(&runtime, "backlog", &mut Shutdown(signal), |frame| {
             frames.push(frame);
             true
         })

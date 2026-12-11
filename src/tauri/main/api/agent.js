@@ -92,7 +92,7 @@ export function createAgentApi({ safeInvoke, loadScript = () => import('../../..
             chatLength,
             finishPresentation: async dto => {
                 await safeInvoke('finish_agent_run_presentation', { dto });
-                commitBridges.delete(handle.runId);
+                if (commitBridges.get(handle.runId) === commitBridge) commitBridges.delete(handle.runId);
             },
             subscribeLiveProjection: dto.options?.stream !== false
                 && dto.options?.presentation === 'foreground'

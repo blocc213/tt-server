@@ -172,8 +172,7 @@ impl DataArchiveService {
         Ok(job_id)
     }
 
-    /// Both hosts pass their key-exposure policy; disabled exports omit every
-    /// user's secrets.json and secrets-migration backup files.
+    /// Both hosts pass their key-exposure policy; restricted exports omit credential stores.
     pub fn start_export(&self, include_secrets: bool) -> Result<String, DomainError> {
         let job_id = Uuid::new_v4().simple().to_string();
         let protected_paths = self.jobs.protected_export_artifact_paths()?;
