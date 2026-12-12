@@ -42,6 +42,15 @@ export interface SearchOptions {
     diffusionBias?: number[];
 }
 
+export interface BatchTextItem { id: NodeId; text: string }
+export interface BatchKeywordItem { id: NodeId; keyword: string }
+export interface BatchLinkItem { src: NodeId; dst: NodeId; label?: string; weight?: number }
+export interface BatchIndexAndLinkRequest {
+    texts?: BatchTextItem[];
+    keywords?: BatchKeywordItem[];
+    links?: BatchLinkItem[];
+}
+
 export interface Edge { targetId: NodeId; label: string; weight: number; metadata: Json }
 export interface Node { id: NodeId; vector: number[]; payload: Json; edges: Edge[] }
 export interface SubgraphEdge extends Edge { sourceId: NodeId }
@@ -93,6 +102,8 @@ export interface DatabaseHandle {
     subgraph(id: NodeId, options?: { maxDepth?: number; labels?: string[]; direction?: Direction }): Promise<Subgraph>;
     indexText(id: NodeId, text: string): Promise<void>;
     indexKeyword(id: NodeId, keyword: string): Promise<void>;
+    /** Up to 4096 operations combined. Not atomic; call buildTextIndex after indexing. */
+    batchIndexAndLink(request?: BatchIndexAndLinkRequest): Promise<void>;
     buildTextIndex(): Promise<void>;
     search(vector?: number[] | null, options?: SearchOptions & { queryText?: string; filter?: Json }): Promise<Hit[]>;
     searchBatch(vectors: number[][], options?: SearchOptions & { parallelism?: number }): Promise<Hit[][]>;

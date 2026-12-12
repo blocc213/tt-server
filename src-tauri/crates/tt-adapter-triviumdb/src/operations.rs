@@ -105,6 +105,63 @@ pub(crate) fn execute(
         }
         Op::IndexText { id, text } => db.index_text(id, &text)?,
         Op::IndexKeyword { id, keyword } => db.index_keyword(id, &keyword)?,
+        Op::BatchIndexAndLink {
+            texts,
+            keywords,
+            links,
+        } => {
+            let count = texts
+                .len()
+                .saturating_add(keywords.len())
+                .saturating_add(links.len());
+            if count > MAX_BATCH_INDEX_AND_LINK_OPERATIONS {
+                return Err(TriviumError::InvalidInput(format!(
+                    "batchIndexAndLink accepts at most {MAX_BATCH_INDEX_AND_LINK_OPERATIONS} operations"
+                )));
+            }
+            // Manual indexes are not transactional. Validate the whole batch before writing.
+            let require_node = |id| {
+                if !db.contains(id) {
+                    return Err(TriviumError::NodeNotFound(id));
+                }
+                Ok(())
+            };
+            for item in &texts {
+                require_node(item.id)?;
+            }
+            for item in &keywords {
+                require_node(item.id)?;
+                if item.keyword.trim().is_empty() {
+                    return Err(TriviumError::InvalidInput(format!(
+                        "batchIndexAndLink keyword for node {} must not be blank",
+                        item.id
+                    )));
+                }
+            }
+            for link in &links {
+                require_node(link.src)?;
+                require_node(link.dst)?;
+                if link.weight.is_some_and(|weight| !weight.is_finite()) {
+                    return Err(TriviumError::InvalidInput(
+                        "边权重必须是有限浮点数 (Edge weight must be finite)".into(),
+                    ));
+                }
+            }
+            for item in texts {
+                db.index_text(item.id, &item.text)?;
+            }
+            for item in keywords {
+                db.index_keyword(item.id, &item.keyword)?;
+            }
+            for link in links {
+                db.link(
+                    link.src,
+                    link.dst,
+                    link.label.as_deref().unwrap_or("related"),
+                    link.weight.unwrap_or(1.0),
+                )?;
+            }
+        }
         Op::BuildTextIndex => {
             db.build_text_index()?;
             db.flush()?;

@@ -39,6 +39,7 @@ export function createDbApi({ safeInvoke }) {
                 subgraph: (id, options = {}) => call({ type: 'subgraph', id, ...options }),
                 indexText: (id, text) => call({ type: 'indexText', id, text }),
                 indexKeyword: (id, keyword) => call({ type: 'indexKeyword', id, keyword }),
+                batchIndexAndLink: ({ texts = [], keywords = [], links = [] } = {}) => call({ type: 'batchIndexAndLink', texts, keywords, links }),
                 buildTextIndex: () => call({ type: 'buildTextIndex' }),
                 search: (vector = null, options = {}) => {
                     const { queryText, filter, ...config } = options;

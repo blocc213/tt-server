@@ -32,3 +32,16 @@ test('text search separates query text from config and translates the filter ali
         type: 'search', vector: null, queryText: 'memory', config: { payloadFilter: { kind: 'fact' } },
     });
 });
+
+test('indexing and linking a batch takes one round trip even with omitted groups', async () => {
+    const operations = [];
+    const api = createDbApi({ safeInvoke: async (_command, { request }) => {
+        if (request.type === 'open') return { namespace: 'memory', dim: 2, options: { dim: 2 } };
+        operations.push(request.operation);
+    } });
+    const db = await api.open('memory');
+    const texts = [{ id: 1, text: 'first' }, { id: 2, text: 'second' }];
+    const links = [{ src: 1, dst: 2 }, { src: 2, dst: 1, weight: 0 }];
+    await db.batchIndexAndLink({ texts, links });
+    assert.deepEqual(operations, [{ type: 'batchIndexAndLink', texts, keywords: [], links }]);
+});

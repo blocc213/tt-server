@@ -58,9 +58,14 @@ NodeId 在所有接口中均为 JS `number`，按非负安全整数使用（不�
 | subgraph(id, options?) | nodes、edges；options 为 maxDepth、labels、direction |
 | indexText(id, text) | 添加原生文本索引内容 |
 | indexKeyword(id, keyword) | 添加原生关键词索引内容 |
+| batchIndexAndLink({ texts, keywords, links } = {}) | 一次请求依次执行文本索引、关键词索引和建边；三个数组默认均为空，合计最多 4096 条 |
 | buildTextIndex() | 编译文本索引并执行一次 flush |
 
 `direction` 为 outgoing、incoming、both。边字段为 targetId、label、weight、metadata；子图边额外包含 sourceId。
+
+`batchIndexAndLink` 的条目分别为 `{ id, text }`、`{ id, keyword }` 和 `{ src, dst, label = 'related', weight = 1 }`。所有 `id`、`src`、`dst` 指向的节点必须存在。`text` 可为空字符串，`keyword` 不能为空或仅含空白。`label` 必须是字符串，`weight` 必须是有限数；两者仅在省略时使用默认值，不接受 `null`。超限或校验失败时整批拒绝，不写入任何条目。
+
+批量操作不是事务，执行中出错不会回滚已完成的写入。双向关系需传两条边。与逐条调用一样，重复写入同一节点的同一关键词会重复计分。完成所有批次后再调用一次 `buildTextIndex()`。
 
 **文本索引的持久化边界：** 0.8.8 的手工文本/关键词索引写入不进入 WAL，且原生引擎把文本 sidecar 保存失败视为可恢复索引错误。调用方应把可重建的源文本保存在 payload 或自身持久数据中；批量建立索引后调用 buildTextIndex。正常落盘和重开会保留索引，但 syncMode=full 不会把手工索引操作变成 WAL 事务。节点、向量、payload、关系继续使用原生事务/WAL。宿主不维护第二份索引日志。
 

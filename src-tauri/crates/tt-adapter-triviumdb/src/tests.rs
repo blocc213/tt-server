@@ -2,11 +2,14 @@ use std::future::poll_fn;
 use std::task::Poll;
 
 use serde_json::{Value, json};
-use tt_contracts::database::DatabaseRequest;
+use triviumdb::{Database, TriviumError};
+use tt_contracts::database::{
+    BatchLinkItem, BatchTextItem, DatabaseOperation as Op, DatabaseRequest, DatabaseResponse,
+};
 use tt_domain::errors::DomainError;
 use tt_ports::database::DatabaseBackend;
 
-use super::TriviumDatabaseBackend;
+use super::{TriviumDatabaseBackend, operations::execute};
 
 async fn request(backend: &TriviumDatabaseBackend, value: Value) -> Result<Value, DomainError> {
     let request = serde_json::from_value(value).unwrap();
@@ -89,6 +92,185 @@ async fn failed_batches_do_not_commit_and_open_options_cannot_silently_change() 
         2
     );
     close(&backend).await.unwrap();
+}
+
+#[tokio::test]
+async fn batch_index_and_link_matches_individual_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let batch = TriviumDatabaseBackend::new(temp.path().join("batch"));
+    let single = TriviumDatabaseBackend::new(temp.path().join("single"));
+    for db in [&batch, &single] {
+        open(db, json!({"dim": 2})).await.unwrap();
+        for (id, vector) in [(10, [1, 0]), (20, [0, 1])] {
+            operation(db, json!({"type": "upsert", "id": id, "vector": vector}))
+                .await
+                .unwrap();
+        }
+    }
+    let result = operation(
+        &batch,
+        json!({
+            "type": "batchIndexAndLink",
+            "texts": [{"id": 10, "text": "secretbell opens the gate"}],
+            "keywords": [{"id": 20, "keyword": "nightfall"}],
+            "links": [
+                {"src": 10, "dst": 20},
+                {"src": 20, "dst": 10, "label": "opens", "weight": 0.5}
+            ]
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, Value::Null);
+    for op in [
+        json!({"type": "indexText", "id": 10, "text": "secretbell opens the gate"}),
+        json!({"type": "indexKeyword", "id": 20, "keyword": "nightfall"}),
+        json!({"type": "link", "src": 10, "dst": 20, "label": "related", "weight": 1}),
+        json!({"type": "link", "src": 20, "dst": 10, "label": "opens", "weight": 0.5}),
+    ] {
+        operation(&single, op).await.unwrap();
+    }
+    for db in [&batch, &single] {
+        operation(db, json!({"type": "buildTextIndex"}))
+            .await
+            .unwrap();
+    }
+    for (id, query, target) in [(10, "secretbell", 20), (20, "nightfall", 10)] {
+        let search = json!({
+            "type": "searchAdvanced", "queryText": query, "config": {"expandDepth": 0}
+        });
+        let actual = operation(&batch, search.clone()).await.unwrap();
+        let expected = operation(&single, search).await.unwrap();
+        assert_eq!(actual["hits"][0]["id"], id);
+        assert_eq!(actual["hits"], expected["hits"]);
+        let get = json!({"type": "get", "id": id});
+        let node = operation(&batch, get.clone()).await.unwrap();
+        assert_eq!(node["edges"][0]["targetId"], target);
+        assert_eq!(node, operation(&single, get).await.unwrap());
+    }
+}
+
+#[test]
+fn batch_limit_counts_all_three_arrays_before_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("memory.tdb");
+    let mut db = Database::open(path.to_str().unwrap(), 2).unwrap();
+    let src = db.insert(&[1.0, 0.0], Value::Null).unwrap();
+    let dst = db.insert(&[0.0, 1.0], Value::Null).unwrap();
+    let batch = |count| {
+        serde_json::from_value(json!({
+            "type": "batchIndexAndLink",
+            "texts": vec![json!({"id": src, "text": ""}); count],
+            "keywords": [{"id": src, "keyword": "nightfall"}],
+            "links": [{"src": src, "dst": dst}]
+        }))
+        .unwrap()
+    };
+    assert!(matches!(
+        execute(&mut db, "memory", batch(4095)),
+        Err(TriviumError::InvalidInput(_))
+    ));
+    assert!(db.get(src).unwrap().edges.is_empty());
+    execute(&mut db, "memory", batch(4094)).unwrap();
+    let edge = db.get_edge(src, dst, "related").unwrap();
+    assert_eq!(edge.weight, 1.0);
+}
+
+#[test]
+fn invalid_index_items_reject_the_whole_batch_before_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("memory.tdb");
+    let mut db = Database::open(path.to_str().unwrap(), 2).unwrap();
+    let src = db.insert(&[1.0, 0.0], Value::Null).unwrap();
+    let dst = db.insert(&[0.0, 1.0], Value::Null).unwrap();
+    let missing = dst + 1;
+    let batch = |text_id, keyword_id, keyword: &str| {
+        serde_json::from_value(json!({
+            "type": "batchIndexAndLink",
+            "texts": [{"id": src, "text": "secretbell"}, {"id": text_id, "text": "gate"}],
+            "keywords": [{"id": dst, "keyword": "nightfall"}, {"id": keyword_id, "keyword": keyword}],
+            "links": [{"src": src, "dst": dst}]
+        }))
+        .unwrap()
+    };
+    for op in [batch(missing, dst, "dawn"), batch(src, missing, "dawn")] {
+        assert!(matches!(
+            execute(&mut db, "memory", op),
+            Err(TriviumError::NodeNotFound(id)) if id == missing
+        ));
+    }
+    for keyword in ["", "   "] {
+        assert!(matches!(
+            execute(&mut db, "memory", batch(src, dst, keyword)),
+            Err(TriviumError::InvalidInput(_))
+        ));
+    }
+    assert!(db.get(src).unwrap().edges.is_empty());
+    execute(&mut db, "memory", Op::BuildTextIndex).unwrap();
+    for query in ["secretbell", "nightfall", "unrelated   query"] {
+        let search = json!({"type": "search", "queryText": query});
+        assert!(matches!(
+            execute(&mut db, "memory", serde_json::from_value(search).unwrap()).unwrap(),
+            DatabaseResponse::Hits(hits) if hits.is_empty()
+        ));
+    }
+}
+
+#[test]
+fn invalid_links_fail_like_single_links_before_indexing_or_linking() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("memory.tdb");
+    let mut db = Database::open(path.to_str().unwrap(), 2).unwrap();
+    let src = db.insert(&[1.0, 0.0], Value::Null).unwrap();
+    let dst = db.insert(&[0.0, 1.0], Value::Null).unwrap();
+    for (target, weight) in [(dst, f32::NAN), (dst, f32::INFINITY), (dst + 1, 1.0)] {
+        let single = Op::Link {
+            src,
+            dst: target,
+            label: "related".into(),
+            weight,
+        };
+        let batch = Op::BatchIndexAndLink {
+            texts: vec![BatchTextItem {
+                id: src,
+                text: "secretbell".into(),
+            }],
+            keywords: vec![],
+            links: vec![
+                BatchLinkItem {
+                    src,
+                    dst,
+                    label: None,
+                    weight: None,
+                },
+                BatchLinkItem {
+                    src,
+                    dst: target,
+                    label: None,
+                    weight: Some(weight),
+                },
+            ],
+        };
+        let expected = execute(&mut db, "memory", single).unwrap_err();
+        let actual = execute(&mut db, "memory", batch).unwrap_err();
+        assert_eq!(actual.to_string(), expected.to_string());
+    }
+    assert!(db.get(src).unwrap().edges.is_empty());
+    execute(&mut db, "memory", Op::BuildTextIndex).unwrap();
+    let search = json!({"type": "search", "queryText": "secretbell"});
+    assert!(matches!(
+        execute(&mut db, "memory", serde_json::from_value(search).unwrap()).unwrap(),
+        DatabaseResponse::Hits(hits) if hits.is_empty()
+    ));
+    for link in [
+        json!({"src": src, "dst": dst, "weight": null}),
+        json!({"src": src, "dst": dst, "label": null}),
+    ] {
+        assert!(
+            serde_json::from_value::<Op>(json!({"type": "batchIndexAndLink", "links": [link]}))
+                .is_err()
+        );
+    }
 }
 
 #[tokio::test]

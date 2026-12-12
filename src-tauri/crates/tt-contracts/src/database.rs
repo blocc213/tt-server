@@ -109,6 +109,39 @@ pub enum DatabaseRequest {
     CloseAll,
 }
 
+pub const MAX_BATCH_INDEX_AND_LINK_OPERATIONS: usize = 4096;
+
+#[derive(Debug, Deserialize)]
+pub struct BatchTextItem {
+    pub id: NodeId,
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BatchKeywordItem {
+    pub id: NodeId,
+    pub keyword: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BatchLinkItem {
+    pub src: NodeId,
+    pub dst: NodeId,
+    #[serde(default, deserialize_with = "deserialize_label")]
+    pub label: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_weight")]
+    pub weight: Option<f32>,
+}
+
+fn deserialize_label<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+// JSON.stringify turns NaN and infinities into null. Only omission gets the default.
+fn deserialize_weight<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    f32::deserialize(d).map(Some)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(
     tag = "type",
@@ -178,6 +211,14 @@ pub enum DatabaseOperation {
     IndexKeyword {
         id: NodeId,
         keyword: String,
+    },
+    BatchIndexAndLink {
+        #[serde(default)]
+        texts: Vec<BatchTextItem>,
+        #[serde(default)]
+        keywords: Vec<BatchKeywordItem>,
+        #[serde(default)]
+        links: Vec<BatchLinkItem>,
     },
     BuildTextIndex,
     Search {
